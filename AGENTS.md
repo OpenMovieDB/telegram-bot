@@ -1,67 +1,26 @@
-<!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-05-09 | Updated: 2026-06-12 -->
-
 # telegram-bot
 
-## Purpose
-Telegram bot (@poiskkinodev_bot) for the Poiskkino API platform — a **stateless façade** over account-service (identity, API tokens, usage) and billing-service (payments, subscriptions, tariff catalog). The bot owns no domain data: Redis holds only scene/session state and the moderation spam-cache; payment/subscription outcomes arrive as NATS JetStream events from billing. Built with NestJS + Telegraf, running in Kubernetes with `Recreate` deployment strategy (one bot pod active per replica to prevent concurrent polling).
+[Общий справочник инфраструктуры](/home/mdwit/projects/kinoflow/infrastructure/INFRASTRUCTURE.md) — размещение, доступ, секреты, выкат и проверка.
 
-> ⛔ This working tree is the **unmerged v2 migration** — prod runs the old Mongo-based bot from `HEAD`. Do not commit/push (see `../docs/services-refactoring/AGENT-GUARDRAILS.md`).
+> **Authoritative doc: [CLAUDE.md](CLAUDE.md) — read it FIRST; this file is only an anchor.**
 
-## Key Files
-| File | Description |
-|------|-------------|
-| `src/main.ts` | Bootstrap: creates BotModule, optionally starts HTTP server (controlled by `ENABLE_HTTP_SERVER` env var) |
-| `src/bot.module.ts` | Root NestJS module — wires TelegrafModule, RedisModule, feature modules, and all scene providers |
-| `src/bot.update.ts` | Central Telegraf update handler — routes `@Start`, `@Command`, `@Action`, `@Hears`, `@On` events to scenes and services |
-| `src/bot.service.ts` | Group chat join/leave events and chat-membership cron check |
-| `src/bot-config.service.ts` | Bot configuration helpers |
-| `src/bot.controller.ts` | HTTP controller — health `GET /` only |
-| `.env` | Local dev environment (account :8091, billing :8092, NATS, Redis) |
-| `nest-cli.json` / `tsconfig.json` | `@app/update-client` path alias for `libs/` |
+**v3 is LIVE in prod since 2026-07-04** — two bots, one image (`mdwit/kp-bot`): kp-bot=@kinopoiskdev_bot, poiskkino-bot=@poiskkinodev_bot. Stateless façade over auth (identity), account (entitlement) and billing (payments); the bot owns NO domain data — Redis holds only scene/session state and the moderation spam-cache. Mongo is gone. The old "unmerged v2 — do not commit/push" freeze is **lifted**; deploys go via GitHub Actions on push to main.
 
-## Subdirectories
-| Directory | Purpose |
-|-----------|---------|
-| `src/` | All application source code (see `src/AGENTS.md`) |
-| `libs/` | `update-client` — kinopoiskdev movie-update client (payment-gateway libs are gone; billing owns providers) |
+## Rules
 
-## For AI Agents
+- **Every** Telegram API call goes through `SafeTelegramHelper.safeSend()` — never `bot.telegram.*` or raw `ctx.*` directly.
+- Payment/subscription outcomes arrive ONLY via NATS JetStream `billing.>` (per-bot durable via `NATS_DURABLE`); no bot-side payment pollers; `DISABLE_SCHEDULERS=true` on pods.
+- Tariff UI is catalog-driven from billing `/v1/tariffs` (`display_name`, `sort_order`, `prices[]` rows) — never hardcode tariff enums/scenes; a new tariff in billing must show up with zero bot changes.
+- `payment_flags.attemptId` is the billing `Idempotency-Key`; it rotates on tariff/months change and after a cancel.
+- `AccountClient` is the composition facade (auth identity + account entitlement); scenes/services inject only it, never `AuthClient` directly.
+- HTML parse mode everywhere; scene copy in `scenes.const.ts`.
 
-### Working In This Directory
-- **Always use `SafeTelegramHelper.safeSend()`** for every Telegram API call — never call `bot.telegram.*` or `ctx.*` directly without it. It retries 3 times with exponential backoff and handles blocked-bot/chat-not-found errors gracefully.
-- Read `CLAUDE.md` in this directory before making any changes — it documents the architecture, ownership boundaries (account vs billing vs bot Redis), and key conventions.
-- Bot runs in polling mode by default (`launchOptions: false` in TelegrafModule). HTTP server is optional (healthcheck).
-- All messages use HTML parse mode (`ctx.replyWithHTML`, `parse_mode: 'HTML'`).
-- Admin commands (`/pay`, `/confirm`, `/admin`) are gated by `ctx.chat.id === adminChatId`.
+## Commands
 
-### Testing Requirements
 ```bash
-npm test                                        # run all Jest tests
-npm run test -- --testPathPattern=<pattern>     # run single test file
+npm run build
+npm run start:dev
+npm test
+npm run test -- --testPathPattern=<pattern>
+npm run lint
 ```
-
-### Common Patterns
-- Feature modules: `PaymentModule`, `TariffModule`, `SessionModule`, `ModerationModule`, `AccountModule`, `BillingModule`, `NatsModule`
-- All scenes registered as providers directly in `BotModule` (not inside feature modules)
-- Rate-limit counters are account-internal: usage comes from `GET /svc/accounts/:id/usage` (`AccountClient.getUsage`), rotation carry-over happens inside account — the bot never touches counter keys in Redis
-- Tariff UI is catalog-driven: buttons/labels built from billing `/v1/tariffs` via `src/utils/tariff-display.util.ts`, selection handled by `TariffPickScene` — never map tariff codes to hardcoded enums/scenes
-- Error handling: `AllExceptionFilter` logs every exception and answers in private chats (incl. callback queries)
-
-## Dependencies
-
-### Internal
-- All `src/` feature modules
-- `libs/update-client` — kinopoiskdev movie-update client
-
-### External
-| Package | Purpose |
-|---------|---------|
-| `nestjs-telegraf` | NestJS integration for Telegraf |
-| `telegraf` | Telegram Bot API framework |
-| `@liaoliaots/nestjs-redis` + `ioredis` | Redis client (sessions, payment flags, moderation cache) |
-| `nats` | JetStream consumer for billing events |
-| `@nestjs/schedule` | Cron job scheduling (chat-membership check) |
-| `luxon` | Date/time handling for subscription periods |
-
-<!-- MANUAL: -->

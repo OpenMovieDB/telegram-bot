@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PoiskKino API Telegram bot (@poiskkinodev_bot) — a **stateless Telegram façade** over three Go services (v3 split): **auth-service** (identity: users, telegram linkage, telegram-auth confirm — the identity source-of-truth), **account-service** (entitlement: API tokens, usage, tariff/subscription read-model), and **billing-service** (payments, subscriptions, tariff catalog). The bot owns NO domain data: its only storage is Redis for scene/session state and the moderation spam-cache. Built with NestJS 11 + Telegraf.
 
-> ⛔ This working tree is part of the **unmerged v2 migration** — account/billing are NOT deployed; prod runs the old Mongo-based bot from `HEAD`. Do not commit/push. See `../docs/services-refactoring/AGENT-GUARDRAILS.md`.
+> ✅ **v3 is LIVE in prod since 2026-07-04** — merged, pushed, and deployed (two bots, one image: kp-bot=@kinopoiskdev_bot, poiskkino-bot=@poiskkinodev_bot). The old AGENT-GUARDRAILS commit/push freeze is lifted.
 
 ## Development Commands
 
@@ -58,4 +58,28 @@ Payment/subscription outcomes flow the other way: billing's transactional outbox
 
 ## Deployment
 
-Docker multi-stage build (node:20-alpine), Helm chart `charts/kp-bot` (env from the `kp-bot` k8s secret). Required env: `BOT_TOKEN`, `REDIS_URL`, `CHAT_ID`, `ADMIN_CHAT_ID`, `AUTH_SERVICE_URL/TOKEN`, `ACCOUNT_SERVICE_URL/TOKEN`, `BILLING_SERVICE_URL/TOKEN`, `NATS_URL`, `UPDATE_API_BASE_URL`; optional `ENABLE_HTTP_SERVER` (health endpoint :3000), `TELEGRAM_API_ROOT`, `SKIP_REBRAND_BLOCKER`, `DISABLE_SCHEDULERS`. `MONGO_URI` is gone — the bot has no Mongo. The two `*_TOKEN` values are the bot's service token at auth/account (label `bot`); add `AUTH_SERVICE_URL`/`AUTH_SERVICE_TOKEN` to the `kp-bot` secret before cutover.
+[Общий справочник инфраструктуры](/home/mdwit/projects/kinoflow/infrastructure/INFRASTRUCTURE.md) — размещение, активный чарт и секреты. Required env: `BOT_TOKEN`, `REDIS_URL`, `CHAT_ID`, `ADMIN_CHAT_ID`, `AUTH_SERVICE_URL/TOKEN`, `ACCOUNT_SERVICE_URL/TOKEN`, `BILLING_SERVICE_URL/TOKEN`, `NATS_URL`, `UPDATE_API_BASE_URL`; optional `ENABLE_HTTP_SERVER` (health endpoint :3000), `TELEGRAM_API_ROOT`, `SKIP_REBRAND_BLOCKER`, `DISABLE_SCHEDULERS`. `MONGO_URI` is gone — the bot has no Mongo. The two `*_TOKEN` values are the bot's service token at auth/account (label `bot`).
+
+## Деньги владельца (READ THIS — без исключений)
+
+**Любое лишнее, не прошенное действие — это потеря моих средств. Ты обязан их ценить и
+стараться минимизировать траты, а не распыляться.**
+
+- Делается РОВНО то, что попрошено. Претензия к существующему блоку/файлу/экрану — это
+  задание на него, а не разрешение сдать всё, что у тебя накопилось в очереди.
+- Прежде чем завести новую сущность (блок, страница, ручка, витрина, таблица, сервис) —
+  назови вопрос, на который она отвечает и на который НЕ отвечает ни одна существующая.
+  Не можешь назвать одной фразой — это дубль, не делай.
+- Не понял, что означает число или зачем нужен экран, — спроси. Понимание объёмом не
+  заменяется: несколько блоков с одними и теми же цифрами под разными названиями — признак
+  того, что ты не разобрался, а не признак полноты.
+- Цена лишней сущности умножается: контракт + тесты + ручка + витрина + ревью. Расширение
+  рамки — главная статья расходов, а не мелочь на полях.
+- Находка внутри задачи не расширяет задачу. Её место в отчёте мне, а не в следующем действии.
+- Веер агентов и длинные прогоны стоят денег: цену крупного фан-аута назови ДО запуска.
+
+Кейс 2026-08-07 (etna, ad-board): просьба была подправить ОДИН существующий блок — полоса
+перекрывала текст, вместить в две строки — и показать nobanner. Вместо этого выкачено шесть
+блоков, возвращающих одни и те же числа под разными именами, раскладка развалилась, стенд
+дважды упал, а откатом снесены ровно те правки, которых я ждал. Дословно: «кто тебя просил
+остальное что-то добавлять и менять?».
