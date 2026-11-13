@@ -63,17 +63,11 @@ export class PaymentScene extends AbstractScene {
     await this.sessionStateService.clearAllPaymentFlags(ctx.from.id);
   }
 
+  // Crypto (Heleket) is switched off: a press on the button kept in old chat
+  // messages reopens the method choice, which no longer offers it.
   @Action(CommandEnum.PAY_WITH_CRYPTOMUS)
   async payWithCriptomus(@Ctx() ctx: Context) {
-    // Debounce check
-    if (this.processingPayments.has(ctx.from.id)) {
-      await ctx.reply('⏳ Платеж уже создается, пожалуйста подождите...');
-      return;
-    }
-
-    await this.sessionStateService.setWaitingForEmail(ctx.from.id, false);
-    await this.sessionStateService.setPaymentInProgress(ctx.from.id, true);
-    await this.createPaymentAndReply(ctx, PaymentSystemEnum.CYPTOMUS);
+    await ctx.scene.reenter();
   }
 
   @Action(CommandEnum.PAY_WITH_TBANK)

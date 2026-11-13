@@ -40,7 +40,7 @@ export const SCENES = {
   },
   [CommandEnum.PAYMENT]: {
     text: `Выберите способ оплаты:`,
-    buttons: [[BUTTONS[CommandEnum.PAY_WITH_TBANK], BUTTONS[CommandEnum.PAY_WITH_CRYPTOMUS]]],
+    buttons: [[BUTTONS[CommandEnum.PAY_WITH_TBANK]]],
   },
   [CommandEnum.ISSUE_TOKEN]: {
     navigateButtons: [BUTTONS[CommandEnum.HOME]],
