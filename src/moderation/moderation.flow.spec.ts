@@ -1,0 +1,351 @@
+import { BotUpdate } from '../bot.update';
+import { CHANNEL_DISCUSSION_CHAT_ID } from '../constants/chats.const';
+import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
+import { MODERATION_BAN_ACTION, MODERATION_KEEP_ACTION } from './keyboards/moderation.keyboards';
+import { ModerationService } from './moderation.service';
+
+// Требование владельца 2026-11-30: «проверять в группе и в чате юзеров … чат канал @mdwit0r / Можно так же мне
+// слать как в чата omdb если пользователь нам неизвестен он не наш клиент - то предлагать его мне на модерацию
+// если я баню удалять все». Путь: апдейт Telegram → BotUpdate → ModerationService → Telegram/account.
+// Подменён только внешний мир: Bot API, account-service, Redis.
+
+const COMMUNITY = -1001665946947; // @omdb_dev, CHAT_ID в проде
+const CHANNEL_CHAT = CHANNEL_DISCUSSION_CHAT_ID; // обсуждение канала @mdwit0r
+const ADMIN = 776078743;
+const STRANGER = 555;
+const CLIENT = 777;
+
+class FakeRedis {
+  private kv = new Map<string, string>();
+  private lists = new Map<string, string[]>();
+  async exists(key: string) {
+    return this.kv.has(key) || this.lists.has(key) ? 1 : 0;
+  }
+  async get(key: string) {
+    return this.kv.get(key) ?? null;
+  }
+  async setex(key: string, _ttl: number, value: string) {
+    this.kv.set(key, value);
+  }
+  async lpush(key: string, value: string) {
+    const list = this.lists.get(key) ?? [];
+    list.unshift(value);
+    this.lists.set(key, list);
+    return list.length;
+  }
+  async ltrim(key: string, start: number, stop: number) {
+    this.lists.set(key, (this.lists.get(key) ?? []).slice(start, stop + 1));
+  }
+  async expire() {
+    return 1;
+  }
+  async lrange(key: string) {
+    return [...(this.lists.get(key) ?? [])];
+  }
+  async del(...keys: string[]) {
+    for (const key of keys) {
+      this.kv.delete(key);
+      this.lists.delete(key);
+    }
+  }
+}
+
+function setup(opts: { accountDown?: boolean; banFails?: boolean } = {}) {
+  const telegram = {
+    sendMessage: jest.fn().mockResolvedValue({ message_id: 1 }),
+    banChatMember: opts.banFails
+      ? jest.fn().mockRejectedValue(new Error('not enough rights'))
+      : jest.fn().mockResolvedValue(true),
+    unbanChatMember: jest.fn().mockResolvedValue(true),
+    deleteMessage: jest.fn().mockResolvedValue(true),
+  };
+  const accountClient = {
+    getByTelegramId: jest.fn(async (id: number) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      return id === CLIENT ? { id: 'acc-client', telegram_id: CLIENT } : null;
+    }),
+    upsertByTelegramId: jest.fn(async (id: number) => ({ id: `acc-${id}`, telegram_id: id, api_key: 'K' })),
+    updateTelegramProfile: jest.fn().mockResolvedValue(undefined),
+  };
+  const redis = new FakeRedis();
+  const config = { get: (key: string) => ({ CHAT_ID: String(COMMUNITY), ADMIN_CHAT_ID: String(ADMIN) }[key]) };
+  const moderation = new ModerationService(
+    { telegram } as any,
+    accountClient as any,
+    { getOrThrow: () => redis } as any,
+    config as any,
+  );
+  const botService = { createInvitedUser: jest.fn(), leftTheChat: jest.fn() };
+  const update = new BotUpdate(
+    {} as any,
+    botService as any,
+    {} as any,
+    config as any,
+    {} as any,
+    moderation,
+    {} as any,
+    accountClient as any,
+    {} as any,
+  );
+  return { update, telegram, accountClient, botService };
+}
+
+function groupMessage(
+  chatId: number,
+  messageId: number,
+  from: number,
+  extra: Record<string, any> = {},
+): Record<string, any> {
+  const title = chatId === CHANNEL_CHAT ? 'Женя пишет код Chat' : 'Developer Community | Open Movie Database';
+  const message = {
+    message_id: messageId,
+    chat: { id: chatId, type: 'supergroup', title },
+    from: { id: from, username: `u${from}`, first_name: 'Spam' },
+    text: 'купи крипту',
+    ...extra,
+  };
+  return { update: { message }, chat: message.chat, from: message.from };
+}
+
+// Владелец жмёт кнопку из присланного ему уведомления: данные кнопки идут через те же
+// регулярки, что и в @Action.
+function adminPress(sendMessage: jest.Mock, buttonIndex: number, call = 0) {
+  const [, text, extra] = sendMessage.mock.calls[call];
+  const data: string = extra.reply_markup.inline_keyboard[buttonIndex][0].callback_data;
+  const pattern = data.startsWith('modban_') ? MODERATION_BAN_ACTION : MODERATION_KEEP_ACTION;
+  return pressData(data, pattern, text);
+}
+
+function pressData(data: string, pattern: RegExp, text = 'Username: @u555') {
+  return {
+    from: { id: ADMIN },
+    chat: { id: ADMIN, type: 'private' },
+    match: data.match(pattern),
+    update: { callback_query: { data, message: { text } } },
+    answerCbQuery: jest.fn().mockResolvedValue(undefined),
+    editMessageText: jest.fn().mockResolvedValue(undefined),
+  } as any;
+}
+
+beforeEach(() => {
+  jest.spyOn(SafeTelegramHelper, 'safeSend').mockImplementation(async (fn: () => Promise<any>) => {
+    try {
+      return await fn();
+    } catch {
+      return undefined;
+    }
+  });
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+describe('Модерация: незнакомец в чате канала @mdwit0r', () => {
+  it('сообщение незнакомца в обсуждении канала уходит владельцу на модерацию с чатом и ссылкой', async () => {
+    const { update, telegram } = setup();
+
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+    const [to, text, extra] = telegram.sendMessage.mock.calls[0];
+    expect(to).toBe(ADMIN);
+    expect(text).toContain('Чат: Женя пишет код Chat');
+    expect(text).toContain('User ID: 555');
+    expect(text).toContain('https://t.me/c/2098724877/40');
+    expect(extra.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data)).toEqual([
+      `modban_555_${CHANNEL_CHAT}_40`,
+      `modkeep_555_${CHANNEL_CHAT}`,
+    ]);
+    // Ничего не удаляется и не банится без решения владельца
+    expect(telegram.banChatMember).not.toHaveBeenCalled();
+    expect(telegram.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('медиа незнакомца в обсуждении канала тоже уходит на модерацию', async () => {
+    const { update, telegram } = setup();
+    const ctx = groupMessage(CHANNEL_CHAT, 41, STRANGER, { text: undefined, sticker: { file_id: 'x' } });
+
+    await update.onGroupMessage(ctx as any);
+
+    expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+    expect(telegram.sendMessage.mock.calls[0][1]).toContain('Без текста');
+  });
+
+  it('наш клиент пишет в обсуждении канала — владельца не беспокоят', async () => {
+    const { update, telegram } = setup();
+
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 42, CLIENT) as any);
+
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('пост канала, автоматически пересланный в обсуждение, не модерируется', async () => {
+    const { update, telegram, accountClient } = setup();
+    const ctx = groupMessage(CHANNEL_CHAT, 43, 777000, {
+      is_automatic_forward: true,
+      sender_chat: { id: -1002101039467, type: 'channel' },
+    });
+
+    await update.onGroupText(ctx as any);
+
+    expect(accountClient.getByTelegramId).not.toHaveBeenCalled();
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('сообщение от имени канала или анонимного админа не модерируется', async () => {
+    const { update, telegram } = setup();
+    const ctx = groupMessage(CHANNEL_CHAT, 44, 136817688, { sender_chat: { id: -100999, type: 'channel' } });
+
+    await update.onGroupText(ctx as any);
+
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('чужой чат, где бот есть, не модерируется', async () => {
+    const { update, telegram, accountClient } = setup();
+
+    await update.onGroupText(groupMessage(-100123, 1, STRANGER) as any);
+
+    expect(accountClient.getByTelegramId).not.toHaveBeenCalled();
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('account недоступен — никого не трогаем и владельцу не шлём (fail open)', async () => {
+    const { update, telegram } = setup({ accountDown: true });
+
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 45, STRANGER) as any);
+
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+    expect(telegram.banChatMember).not.toHaveBeenCalled();
+  });
+});
+
+describe('Модерация: сообщество @omdb_dev работает как раньше', () => {
+  it('незнакомец в сообществе уходит на модерацию, кнопки несут чат сообщества', async () => {
+    const { update, telegram } = setup();
+
+    await update.onGroupText(groupMessage(COMMUNITY, 10, STRANGER) as any);
+
+    const [, text, extra] = telegram.sendMessage.mock.calls[0];
+    expect(text).toContain('https://t.me/c/1665946947/10');
+    expect(extra.reply_markup.inline_keyboard[0][0].callback_data).toBe(`modban_555_${COMMUNITY}_10`);
+  });
+
+  it('повторные сообщения во время проверки владельцу не дублируются', async () => {
+    const { update, telegram } = setup();
+
+    await update.onGroupText(groupMessage(COMMUNITY, 10, STRANGER) as any);
+    await update.onGroupText(groupMessage(COMMUNITY, 11, STRANGER) as any);
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 50, STRANGER) as any);
+
+    expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Модерация: «заблокировать» удаляет всё', () => {
+  it('бан снимает все сообщения незнакомца в обоих чатах и банит его в обоих', async () => {
+    const { update, telegram } = setup();
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 41, STRANGER) as any);
+    await update.onGroupText(groupMessage(COMMUNITY, 12, STRANGER) as any);
+
+    const press = adminPress(telegram.sendMessage, 0);
+    await update.onModerationBan(press);
+
+    expect(telegram.banChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual([COMMUNITY, CHANNEL_CHAT].sort());
+    expect(telegram.deleteMessage.mock.calls.map((c: any[]) => `${c[0]}:${c[1]}`).sort()).toEqual(
+      [`${CHANNEL_CHAT}:40`, `${CHANNEL_CHAT}:41`, `${COMMUNITY}:12`].sort(),
+    );
+    expect(press.editMessageText.mock.calls[0][0]).toContain('заблокирован');
+  });
+
+  it('кнопка, отправленная до этой правки (без чата), банит и удаляет в сообществе', async () => {
+    const { update, telegram } = setup();
+
+    await update.onModerationBan(pressData('modban_555_10', MODERATION_BAN_ACTION));
+
+    expect(telegram.deleteMessage).toHaveBeenCalledWith(COMMUNITY, 10);
+    expect(telegram.banChatMember).toHaveBeenCalledWith(COMMUNITY, STRANGER);
+  });
+
+  it('Telegram отказал в бане везде — владелец видит «не удалось»', async () => {
+    const { update, telegram } = setup({ banFails: true });
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    const press = adminPress(telegram.sendMessage, 0);
+    await update.onModerationBan(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('Не удалось заблокировать');
+  });
+
+  it('разбан снимает бан во всех модерируемых чатах', async () => {
+    const { update, telegram } = setup();
+
+    await update.onUnbanUser(pressData('unban_555', /^unban_(\d+)$/));
+
+    expect(telegram.unbanChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual(
+      [COMMUNITY, CHANNEL_CHAT].sort(),
+    );
+  });
+});
+
+describe('Модерация: «не блокировать»', () => {
+  it('в обсуждении канала: сообщение остаётся, но in_chat сообщества не отмечается', async () => {
+    const { update, telegram, accountClient } = setup();
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
+
+    expect(accountClient.upsertByTelegramId).toHaveBeenCalledWith(STRANGER, 'u555');
+    expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
+    expect(telegram.deleteMessage).not.toHaveBeenCalled();
+    expect(telegram.banChatMember).not.toHaveBeenCalled();
+  });
+
+  it('в сообществе: in_chat отмечается, как раньше', async () => {
+    const { update, telegram, accountClient } = setup();
+    await update.onGroupText(groupMessage(COMMUNITY, 10, STRANGER) as any);
+
+    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
+
+    expect(accountClient.updateTelegramProfile).toHaveBeenCalledWith(`acc-${STRANGER}`, { inChat: true });
+  });
+
+  it('после «не блокировать» его сообщения больше не приходят на модерацию', async () => {
+    const { update, telegram } = setup();
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
+
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 70, STRANGER) as any);
+
+    expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Вступление и выход', () => {
+  it('вступление в обсуждение канала не делает человека нашим клиентом', async () => {
+    const { update, botService } = setup();
+    const ctx = { chat: { id: CHANNEL_CHAT }, update: { message: { new_chat_members: [{ id: STRANGER }] } } };
+
+    await update.onNewChatMembers(ctx as any);
+
+    expect(botService.createInvitedUser).not.toHaveBeenCalled();
+  });
+
+  it('выход из обсуждения канала не снимает in_chat сообщества', async () => {
+    const { update, botService } = setup();
+
+    await update.onLeftChatMember({ chat: { id: CHANNEL_CHAT }, from: { id: CLIENT } } as any);
+
+    expect(botService.leftTheChat).not.toHaveBeenCalled();
+  });
+
+  it('вступление в сообщество и выход из него работают как раньше', async () => {
+    const { update, botService } = setup();
+
+    await update.onNewChatMembers({ chat: { id: COMMUNITY }, update: { message: {} } } as any);
+    await update.onLeftChatMember({ chat: { id: COMMUNITY }, from: { id: CLIENT } } as any);
+
+    expect(botService.createInvitedUser).toHaveBeenCalled();
+    expect(botService.leftTheChat).toHaveBeenCalled();
+  });
+});

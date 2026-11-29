@@ -15,7 +15,12 @@ import { TariffService } from './tariff/tariff.service';
 import { DateTime } from 'luxon';
 import { SafeTelegramHelper } from './helpers/safe-telegram.helper';
 import { ModerationService } from './moderation/moderation.service';
-import { createUnbanConfirmationKeyboard, createUnbanKeyboard } from './moderation/keyboards/moderation.keyboards';
+import {
+  createUnbanConfirmationKeyboard,
+  createUnbanKeyboard,
+  MODERATION_BAN_ACTION,
+  MODERATION_KEEP_ACTION,
+} from './moderation/keyboards/moderation.keyboards';
 import { SessionStateService } from './session/session-state.service';
 import {
   AccountClient,
@@ -340,11 +345,15 @@ export class BotUpdate {
 
   @On('new_chat_members')
   async onNewChatMembers(@Ctx() ctx: Context & { update: any }) {
+    // Регистрирует и отмечает in_chat только вступление в сообщество: вступивший в
+    // обсуждение канала нашим клиентом не становится и проходит модерацию.
+    if (!this.moderationService.isCommunityChat(ctx.chat?.id)) return;
     await this.botService.createInvitedUser(ctx);
   }
 
   @On('left_chat_member')
   async onLeftChatMember(@Ctx() ctx: Context & { update: any }) {
+    if (!this.moderationService.isCommunityChat(ctx.chat?.id)) return;
     this.logger.log('left_chat_member', ctx);
     this.botService.leftTheChat(ctx);
   }
@@ -352,10 +361,9 @@ export class BotUpdate {
   @On('text')
   async onGroupText(@Ctx() ctx: Context & { update: any }) {
     const message = ctx.update.message;
-    const targetChatId = Number(this.configService.get('CHAT_ID'));
 
-    // Проверяем только сообщения в целевом чате
-    if (message.chat.id !== targetChatId) {
+    // Проверяем только сообщения в модерируемых чатах
+    if (!this.moderationService.isModeratedChat(message.chat.id)) {
       return;
     }
 
@@ -371,10 +379,9 @@ export class BotUpdate {
   @On('message')
   async onGroupMessage(@Ctx() ctx: Context & { update: any }) {
     const message = ctx.update.message;
-    const targetChatId = Number(this.configService.get('CHAT_ID'));
 
-    // Проверяем только сообщения в целевом чате
-    if (message.chat.id !== targetChatId) {
+    // Проверяем только сообщения в модерируемых чатах
+    if (!this.moderationService.isModeratedChat(message.chat.id)) {
       return;
     }
 
@@ -389,7 +396,7 @@ export class BotUpdate {
 
   // Решение владельца по сообщению, отправленному на проверку: заблокировать автора
   // и удалить именно это сообщение.
-  @Action(/^modban_(\d+)_(\d+)$/)
+  @Action(MODERATION_BAN_ACTION)
   async onModerationBan(@Ctx() ctx: Context & { match: RegExpMatchArray }) {
     if (!this.isAdmin(ctx)) {
       await SafeTelegramHelper.safeSend(
@@ -401,14 +408,15 @@ export class BotUpdate {
 
     try {
       const userId = parseInt(ctx.match[1]);
-      const messageId = parseInt(ctx.match[2]);
+      const chatId = ctx.match[2] ? parseInt(ctx.match[2]) : undefined;
+      const messageId = parseInt(ctx.match[3]);
       const callbackQuery = ctx.update.callback_query;
       const originalMessage =
         'message' in callbackQuery && 'text' in callbackQuery.message ? callbackQuery.message.text : '';
       const usernameMatch = originalMessage.match(/Username: @([^\n]+)/);
       const username = usernameMatch ? usernameMatch[1] : 'Unknown';
 
-      const banned = await this.moderationService.banUser(userId, messageId);
+      const banned = await this.moderationService.banUser(userId, chatId, messageId);
 
       if (banned) {
         await SafeTelegramHelper.safeSend(
@@ -453,7 +461,7 @@ export class BotUpdate {
 
   // Решение владельца «не блокировать»: сообщение остаётся в чате, автор больше не
   // попадает на проверку.
-  @Action(/^modkeep_(\d+)$/)
+  @Action(MODERATION_KEEP_ACTION)
   async onModerationKeep(@Ctx() ctx: Context & { match: RegExpMatchArray }) {
     if (!this.isAdmin(ctx)) {
       await SafeTelegramHelper.safeSend(
@@ -465,11 +473,12 @@ export class BotUpdate {
 
     try {
       const userId = parseInt(ctx.match[1]);
+      const chatId = ctx.match[2] ? parseInt(ctx.match[2]) : undefined;
       const callbackQuery = ctx.update.callback_query;
       const originalMessage =
         'message' in callbackQuery && 'text' in callbackQuery.message ? callbackQuery.message.text : '';
       const username = originalMessage.match(/Username: @([^\n]+)/)?.[1];
-      await this.moderationService.approveUser(userId, username);
+      await this.moderationService.approveUser(userId, username, chatId);
 
       await SafeTelegramHelper.safeSend(
         () =>

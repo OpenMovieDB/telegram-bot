@@ -10,6 +10,7 @@ import { AccountResponseDto } from '../account/dto/account-response.dto';
 import { Context } from '../interfaces/context.interface';
 import { BOT_NAME } from '../constants/bot-name.const';
 import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
+import { CHANNEL_DISCUSSION_CHAT_ID } from '../constants/chats.const';
 import { createReviewKeyboard } from './keyboards/moderation.keyboards';
 
 @Injectable()
@@ -18,6 +19,8 @@ export class ModerationService {
   private readonly redis: Redis;
   private readonly chatId: number;
   private readonly adminChatId: number;
+  // Чаты под модерацией: сообщество @omdb_dev (CHAT_ID) и обсуждение канала @mdwit0r.
+  private readonly moderatedChatIds: number[];
 
   private readonly SPAM_USER_PREFIX = 'spam:user:';
   private readonly SPAM_CHECK_PREFIX = 'spam:checked:';
@@ -38,18 +41,33 @@ export class ModerationService {
     this.redis = this.redisService.getOrThrow();
     this.chatId = Number(configService.get('CHAT_ID'));
     this.adminChatId = Number(configService.get('ADMIN_CHAT_ID'));
+    this.moderatedChatIds = [this.chatId, CHANNEL_DISCUSSION_CHAT_ID];
+  }
+
+  isModeratedChat(chatId: number): boolean {
+    return this.moderatedChatIds.includes(chatId);
+  }
+
+  // Сообщество @omdb_dev: вступление в него регистрирует аккаунт и отмечает in_chat.
+  isCommunityChat(chatId: number): boolean {
+    return chatId === this.chatId;
   }
 
   async checkAndModerateUser(ctx: Context & { update: any }): Promise<void> {
     try {
       const message = ctx.update.message;
+      // Пост канала, пересланный в обсуждение, и сообщение от имени чата: автор —
+      // не человек, решать о нём нечего.
+      if (message.sender_chat || message.is_automatic_forward) return;
+
+      const chat = message.chat;
       const userId = message.from.id;
       const username = message.from.username || message.from.first_name || 'Unknown';
 
       // Пользователь уже ждёт решения владельца: сообщение не трогаем, только копим
       // его id, чтобы удалить всё разом, если владелец решит блокировать.
       if (await this.redis.exists(`${this.SPAM_PENDING_PREFIX}${userId}`)) {
-        await this.trackPendingMessage(userId, message.message_id);
+        await this.trackPendingMessage(userId, chat.id, message.message_id);
         return;
       }
 
@@ -144,9 +162,9 @@ export class ModerationService {
   ): Promise<void> {
     try {
       const { userId, username, messageText } = userInfo;
-      const messageId = ctx.update.message.message_id;
+      const { chat, message_id: messageId } = ctx.update.message;
 
-      const pendingCount = await this.trackPendingMessage(userId, messageId);
+      const pendingCount = await this.trackPendingMessage(userId, chat.id, messageId);
       if (pendingCount > 1) {
         this.logger.debug(`Review for user ${userId} already pending, not notifying admin again`);
         return;
@@ -154,17 +172,18 @@ export class ModerationService {
 
       this.logger.warn(`Suspicious message ${messageId} from user ${userId} (@${username}) sent to admin review`);
 
-      await this.sendAdminReviewRequest(userId, username, messageText, messageId);
+      await this.sendAdminReviewRequest(userId, username, messageText, chat, messageId);
     } catch (error) {
       this.logger.error(`Error requesting admin review for user ${userInfo.userId}:`, error);
     }
   }
 
-  // Копим id сообщений пользователя, ожидающего решения владельца. Возвращает,
-  // сколько сообщений уже накоплено (1 — это первое, по нему шлётся уведомление).
-  private async trackPendingMessage(userId: number, messageId: number): Promise<number> {
+  // Копим сообщения пользователя, ожидающего решения владельца, вместе с чатом:
+  // удалить сообщение можно только в его чате. Возвращает, сколько сообщений уже
+  // накоплено (1 — это первое, по нему шлётся уведомление).
+  private async trackPendingMessage(userId: number, chatId: number, messageId: number): Promise<number> {
     const pendingKey = `${this.SPAM_PENDING_PREFIX}${userId}`;
-    const count = await this.redis.lpush(pendingKey, String(messageId));
+    const count = await this.redis.lpush(pendingKey, `${chatId}:${messageId}`);
     await this.redis.ltrim(pendingKey, 0, this.PENDING_MESSAGES_LIMIT - 1);
     await this.redis.expire(pendingKey, this.PENDING_TTL);
     return count;
@@ -174,13 +193,15 @@ export class ModerationService {
     userId: number,
     username: string,
     messageText: string,
+    chat: { id: number; title?: string },
     messageId: number,
   ): Promise<void> {
     try {
       const truncatedText = messageText?.slice(0, 200) || 'Без текста (медиа или другой тип сообщения)';
-      const messageLink = this.buildMessageLink(messageId);
+      const messageLink = this.buildMessageLink(chat.id, messageId);
       const notificationText =
         `⚠️ Сообщение от незарегистрированного пользователя\n\n` +
+        `🏠 Чат: ${chat.title ?? chat.id}\n` +
         `👤 User ID: ${userId}\n` +
         `📝 Username: @${username}\n` +
         `💬 Сообщение: "${truncatedText}"\n` +
@@ -189,7 +210,11 @@ export class ModerationService {
 
       await SafeTelegramHelper.safeSend(
         () =>
-          this.bot.telegram.sendMessage(this.adminChatId, notificationText, createReviewKeyboard(userId, messageId)),
+          this.bot.telegram.sendMessage(
+            this.adminChatId,
+            notificationText,
+            createReviewKeyboard(userId, chat.id, messageId),
+          ),
         `Admin review request about user ${userId}`,
       );
     } catch (error) {
@@ -197,40 +222,51 @@ export class ModerationService {
     }
   }
 
-  private buildMessageLink(messageId: number): string | null {
-    const raw = String(this.chatId);
+  private buildMessageLink(chatId: number, messageId: number): string | null {
+    const raw = String(chatId);
     if (!raw.startsWith('-100')) return null;
     return `https://t.me/c/${raw.slice(4)}/${messageId}`;
   }
 
-  // Решение владельца «заблокировать»: бан в чате + удаление всех его сообщений,
-  // накопленных за время проверки.
-  async banUser(userId: number, messageId: number): Promise<boolean> {
+  // Решение владельца «заблокировать»: бан во всех модерируемых чатах + удаление
+  // всех его сообщений, накопленных за время проверки, каждое в своём чате.
+  // chatId/messageId — сообщение с кнопки; кнопки до чатов в данных указывают на CHAT_ID.
+  async banUser(userId: number, chatId: number | undefined, messageId: number): Promise<boolean> {
     try {
       this.logger.log(`Banning user ${userId} by admin decision, deleting messages pending review`);
 
-      const banned = await SafeTelegramHelper.safeSend(
-        () => this.bot.telegram.banChatMember(this.chatId, userId),
-        `Ban user ${userId} by admin decision`,
-      );
+      let banned = false;
+      for (const id of this.moderatedChatIds) {
+        const result = await SafeTelegramHelper.safeSend(
+          () => this.bot.telegram.banChatMember(id, userId),
+          `Ban user ${userId} in chat ${id} by admin decision`,
+        );
+        banned = banned || result !== undefined;
+      }
 
       const pendingKey = `${this.SPAM_PENDING_PREFIX}${userId}`;
       const collected = await this.redis.lrange(pendingKey, 0, -1);
-      const messageIds = new Set<number>([messageId, ...collected.map(Number).filter((id) => Number.isFinite(id))]);
+      const messages = new Set<string>([`${chatId ?? this.chatId}:${messageId}`]);
+      for (const entry of collected) {
+        // Записи до чатов в данных — голый id сообщения в CHAT_ID.
+        messages.add(entry.includes(':') ? entry : `${this.chatId}:${entry}`);
+      }
 
-      for (const id of messageIds) {
+      for (const entry of messages) {
+        const [chat, message] = entry.split(':').map(Number);
+        if (!Number.isFinite(chat) || !Number.isFinite(message)) continue;
         await SafeTelegramHelper.safeSend(
-          () => this.bot.telegram.deleteMessage(this.chatId, id),
-          `Delete message ${id} from user ${userId}`,
+          () => this.bot.telegram.deleteMessage(chat, message),
+          `Delete message ${message} in chat ${chat} from user ${userId}`,
         );
       }
 
       await this.cacheUserCheck(userId, false);
       await this.redis.del(pendingKey);
 
-      this.logger.log(`Deleted ${messageIds.size} message(s) from banned user ${userId}`);
+      this.logger.log(`Deleted ${messages.size} message(s) from banned user ${userId}`);
 
-      return banned !== undefined;
+      return banned;
     } catch (error) {
       this.logger.error(`Error banning user ${userId}:`, error);
       return false;
@@ -239,10 +275,13 @@ export class ModerationService {
 
   // Решение владельца «не блокировать»: сообщение остаётся, пользователь регистрируется
   // и больше не попадает на проверку. Ключ в Dragonfly решение не хранит: он вытесняется.
-  async approveUser(userId: number, username?: string): Promise<void> {
+  // in_chat отмечается только для сообщества: писавший в обсуждении канала в нём не состоит.
+  async approveUser(userId: number, username: string | undefined, chatId: number | undefined): Promise<void> {
     try {
       const user = await this.accountClient.upsertByTelegramId(userId, username);
-      await this.accountClient.updateTelegramProfile(user.id, { inChat: true });
+      if (this.isCommunityChat(chatId ?? this.chatId)) {
+        await this.accountClient.updateTelegramProfile(user.id, { inChat: true });
+      }
       await this.cacheUserCheck(userId, true, this.APPROVED_TTL);
       await this.redis.del(`${this.SPAM_PENDING_PREFIX}${userId}`, `${this.SPAM_CHECK_PREFIX}${userId}`);
 
@@ -256,11 +295,13 @@ export class ModerationService {
     try {
       this.logger.log(`Unbanning user ${userId} (@${username}) by admin request`);
 
-      // Разбаниваем в чате
-      await SafeTelegramHelper.safeSend(
-        () => this.bot.telegram.unbanChatMember(this.chatId, userId),
-        `Unban user ${userId}`,
-      );
+      // Бан ставится во всех модерируемых чатах — и снимается во всех
+      for (const id of this.moderatedChatIds) {
+        await SafeTelegramHelper.safeSend(
+          () => this.bot.telegram.unbanChatMember(id, userId, { only_if_banned: true }),
+          `Unban user ${userId} in chat ${id}`,
+        );
+      }
 
       // Регистрируем в account-service (дефолтный бесплатный тариф + токен)
       const newUser = await this.accountClient.upsertByTelegramId(userId, username);
