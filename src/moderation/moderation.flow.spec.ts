@@ -410,13 +410,38 @@ describe('Модерация: решение владельца хранится
     expect(press.editMessageText).not.toHaveBeenCalled();
   });
 
-  it('account не сохранил решение при разбане — владелец видит ошибку разбана', async () => {
-    const { update } = setup({ allowFails: true });
+  it('account не сохранил решение при разбане — бан не снят, ошибка с кнопкой повтора, повтор доводит до конца', async () => {
+    const table = new Set<number>();
+    const down = setup({ allowFails: true, chatAllowed: table });
+    const press = pressData('unban_555', /^unban_(\d+)$/);
+
+    await down.update.onUnbanUser(press);
+
+    expect(down.telegram.unbanChatMember).not.toHaveBeenCalled();
+    const [text, extra] = press.editMessageText.mock.calls[0];
+    expect(text).toContain('Ошибка при разбане');
+    expect(extra.reply_markup.inline_keyboard[0][0].callback_data).toBe('unban_555');
+
+    const up = setup({ chatAllowed: table });
+    const retry = pressData('unban_555', /^unban_(\d+)$/);
+    await up.update.onUnbanUser(retry);
+
+    expect(table.has(STRANGER)).toBe(true);
+    expect(up.telegram.unbanChatMember).toHaveBeenCalledTimes(2);
+    expect(retry.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
+  });
+
+  it('Telegram не снял бан — решение уже сохранено, ошибка с кнопкой повтора', async () => {
+    const { update, telegram, chatAllowed } = setup();
+    telegram.unbanChatMember.mockRejectedValue(new Error('not enough rights'));
     const press = pressData('unban_555', /^unban_(\d+)$/);
 
     await update.onUnbanUser(press);
 
-    expect(press.editMessageText.mock.calls[0][0]).toContain('Ошибка при разбане');
+    expect(chatAllowed.has(STRANGER)).toBe(true);
+    const [text, extra] = press.editMessageText.mock.calls[0];
+    expect(text).toContain('Ошибка при разбане');
+    expect(extra.reply_markup.inline_keyboard[0][0].callback_data).toBe('unban_555');
   });
 });
 

@@ -293,11 +293,15 @@ export class ModerationService {
     this.logger.log(`Admin approved user ${userId}, message kept in chat`);
   }
 
-  // Разбан: бан снимается во всех модерируемых чатах, дальше — как «не блокировать».
-  // Ключ API не выдаётся. true — хотя бы в одном чате Telegram бан снял.
+  // Разбан = «не блокировать» + снятие бана во всех модерируемых чатах. Сначала
+  // сохраняется решение: если account не ответил, в Telegram ничего не меняется и
+  // повтор кнопки начинает с чистого листа; повтор после сохранения безвреден.
+  // Ключ API не выдаётся. true — решение сохранено и хотя бы в одном чате бан снят.
   async unbanUser(userId: number): Promise<boolean> {
     try {
       this.logger.log(`Unbanning user ${userId} by admin request`);
+
+      await this.approveUser(userId);
 
       let unbanned = false;
       for (const id of this.moderatedChatIds) {
@@ -309,7 +313,6 @@ export class ModerationService {
       }
       if (!unbanned) return false;
 
-      await this.approveUser(userId);
       this.logger.log(`Unbanned user ${userId}`);
       return true;
     } catch (error) {

@@ -543,7 +543,8 @@ export class BotUpdate {
           () =>
             ctx.editMessageText(
               `❌ Ошибка при разбане пользователя ${userId} (@${username})\n\n` +
-                `Проверьте логи приложения для дополнительной информации.`,
+                `Нажмите «Разбанить» ещё раз. Причина — в логах приложения.`,
+              createUnbanKeyboard(userId, username),
             ),
           `Edit message after unban error ${userId}`,
         );
