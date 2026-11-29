@@ -70,7 +70,7 @@ describe('AccountClient (composition facade)', () => {
         },
         {
           provide: HttpService,
-          useValue: { post: jest.fn(), get: jest.fn(), patch: jest.fn() },
+          useValue: { post: jest.fn(), get: jest.fn(), patch: jest.fn(), put: jest.fn() },
         },
         {
           provide: AuthClient,
@@ -379,6 +379,35 @@ describe('AccountClient (composition facade)', () => {
         expect.anything(),
       );
       expect(result).toEqual({ used: 7, limit: 100 });
+    });
+  });
+
+  // Решение модерации «оставить в чатах» — account /svc/chat-allowed, без auth и без аккаунта.
+  describe('chat-allowed', () => {
+    it('allowInChats пишет решение PUT /svc/chat-allowed/{telegram_id} с токеном бота', async () => {
+      (httpService as any).put.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.allowInChats(555, 'req-1');
+
+      expect((httpService as any).put).toHaveBeenCalledWith(
+        'http://account:8080/svc/chat-allowed/555',
+        null,
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-1' }),
+        }),
+      );
+      expect(authClient.createUser).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ allowed: true }, true],
+      [{ allowed: false }, false],
+      [{}, false],
+    ])('isAllowedInChats читает GET /svc/chat-allowed/{telegram_id}: %j → %s', async (body, want) => {
+      httpService.get.mockReturnValue(of(makeAxiosResponse(body)) as any);
+
+      await expect(client.isAllowedInChats(555)).resolves.toBe(want);
+      expect(httpService.get).toHaveBeenCalledWith('http://account:8080/svc/chat-allowed/555', expect.anything());
     });
   });
 });

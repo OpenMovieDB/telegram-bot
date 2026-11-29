@@ -50,7 +50,11 @@ class FakeRedis {
   }
 }
 
-function setup(opts: { accountDown?: boolean; banFails?: boolean } = {}) {
+// chatAllowed — таблица account chat_allowed: живёт дольше бота и его кэша.
+function setup(
+  opts: { accountDown?: boolean; banFails?: boolean; allowFails?: boolean; chatAllowed?: Set<number> } = {},
+) {
+  const chatAllowed = opts.chatAllowed ?? new Set<number>();
   const telegram = {
     sendMessage: jest.fn().mockResolvedValue({ message_id: 1 }),
     banChatMember: opts.banFails
@@ -66,6 +70,14 @@ function setup(opts: { accountDown?: boolean; banFails?: boolean } = {}) {
     }),
     upsertByTelegramId: jest.fn(async (id: number) => ({ id: `acc-${id}`, telegram_id: id, api_key: 'K' })),
     updateTelegramProfile: jest.fn().mockResolvedValue(undefined),
+    allowInChats: jest.fn(async (id: number) => {
+      if (opts.accountDown || opts.allowFails) throw new Error('account unavailable');
+      chatAllowed.add(id);
+    }),
+    isAllowedInChats: jest.fn(async (id: number) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      return chatAllowed.has(id);
+    }),
   };
   const redis = new FakeRedis();
   const config = { get: (key: string) => ({ CHAT_ID: String(COMMUNITY), ADMIN_CHAT_ID: String(ADMIN) }[key]) };
@@ -87,7 +99,7 @@ function setup(opts: { accountDown?: boolean; banFails?: boolean } = {}) {
     accountClient as any,
     {} as any,
   );
-  return { update, telegram, accountClient, botService };
+  return { update, telegram, accountClient, botService, chatAllowed };
 }
 
 function groupMessage(
@@ -347,6 +359,64 @@ describe('Модерация: «не блокировать»', () => {
     expect(press.match).not.toBeNull();
     expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
     expect(press.answerCbQuery).toHaveBeenCalledWith('✅ Оставлено без блокировки');
+  });
+});
+
+// Владелец 2026-11-30: «ну зачсем мне блят ьв кеше бота … таблицу сделал в базе отдельную?» — решение
+// «оставить в чатах» хранится в account (chat_allowed), а не только в кэше бота.
+describe('Модерация: решение владельца хранится в базе', () => {
+  it('«не блокировать» записывается в account, а не только в кэш', async () => {
+    const { update, telegram, chatAllowed } = setup();
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
+
+    expect(chatAllowed.has(STRANGER)).toBe(true);
+  });
+
+  it('после потери кэша бота (вытеснение, новый Dragonfly) человек не возвращается на модерацию', async () => {
+    const table = new Set<number>();
+    const before = setup({ chatAllowed: table });
+    await before.update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+    await before.update.onModerationKeep(adminPress(before.telegram.sendMessage, 1));
+
+    const after = setup({ chatAllowed: table }); // тот же account, пустой кэш
+    await after.update.onGroupText(groupMessage(COMMUNITY, 90, STRANGER) as any);
+
+    expect(after.telegram.sendMessage).not.toHaveBeenCalled();
+    expect(after.accountClient.upsertByTelegramId).not.toHaveBeenCalled();
+  });
+
+  it('разбан тоже записывается в account и переживает потерю кэша', async () => {
+    const table = new Set<number>();
+    const before = setup({ chatAllowed: table });
+    await before.update.onUnbanUser(pressData('unban_555', /^unban_(\d+)$/));
+
+    const after = setup({ chatAllowed: table });
+    await after.update.onGroupText(groupMessage(CHANNEL_CHAT, 91, STRANGER) as any);
+
+    expect(table.has(STRANGER)).toBe(true);
+    expect(after.telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('account не сохранил решение — владелец видит ошибку, человек остаётся на проверке', async () => {
+    const { update, telegram } = setup({ allowFails: true });
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    const press = adminPress(telegram.sendMessage, 1);
+    await update.onModerationKeep(press);
+
+    expect(press.answerCbQuery).toHaveBeenCalledWith('❌ Произошла ошибка');
+    expect(press.editMessageText).not.toHaveBeenCalled();
+  });
+
+  it('account не сохранил решение при разбане — владелец видит ошибку разбана', async () => {
+    const { update } = setup({ allowFails: true });
+    const press = pressData('unban_555', /^unban_(\d+)$/);
+
+    await update.onUnbanUser(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('Ошибка при разбане');
   });
 });
 

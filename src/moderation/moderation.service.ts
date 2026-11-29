@@ -93,9 +93,13 @@ export class ModerationService {
       }
 
       // Проверка в account-service
+      // Клиент API или человек, которого владелец оставил в чатах (решение хранится
+      // в account, chat_allowed) — на проверку не отправляется.
       let user: AccountResponseDto | null = null;
+      let allowed = false;
       try {
         user = await this.checkUserInAccount(userId);
+        if (!user) allowed = await this.accountClient.isAllowedInChats(userId);
       } catch (accountError) {
         // account недоступен — НЕ модерируем пользователя, только логируем
         this.logger.error(
@@ -109,6 +113,9 @@ export class ModerationService {
         // Пользователь найден - кэшируем положительный результат
         await this.cacheUserCheck(userId, true);
         this.logger.log(`User ${userId} (@${username}) verified from database`);
+      } else if (allowed) {
+        await this.cacheUserCheck(userId, true, this.APPROVED_TTL);
+        this.logger.log(`User ${userId} (@${username}) kept in chats by the owner earlier`);
       } else {
         // Пользователь не найден — сообщение не трогаем, отправляем владельцу на проверку
         await this.cacheUserCheck(userId, false);
@@ -275,17 +282,15 @@ export class ModerationService {
 
   // Решение владельца «не блокировать»: сообщение остаётся, пользователь больше не
   // попадает на проверку. Аккаунт и ключ API ему не заводятся: он участник чата, не
-  // обязательно клиент API. Решение живёт только в кэше бота; Dragonfly в cache_mode
-  // может его вытеснить — тогда владелец получит вопрос по нему повторно.
+  // обязательно клиент API. Решение хранится в account (таблица chat_allowed), кэш
+  // бота — только ускорение. account недоступен — ошибка уходит владельцу: решение
+  // не сохранено, кнопку надо нажать ещё раз.
   async approveUser(userId: number): Promise<void> {
-    try {
-      await this.cacheUserCheck(userId, true, this.APPROVED_TTL);
-      await this.redis.del(`${this.SPAM_PENDING_PREFIX}${userId}`, `${this.SPAM_CHECK_PREFIX}${userId}`);
+    await this.accountClient.allowInChats(userId);
+    await this.cacheUserCheck(userId, true, this.APPROVED_TTL);
+    await this.redis.del(`${this.SPAM_PENDING_PREFIX}${userId}`, `${this.SPAM_CHECK_PREFIX}${userId}`);
 
-      this.logger.log(`Admin approved user ${userId}, message kept in chat`);
-    } catch (error) {
-      this.logger.error(`Error approving user ${userId}:`, error);
-    }
+    this.logger.log(`Admin approved user ${userId}, message kept in chat`);
   }
 
   // Разбан: бан снимается во всех модерируемых чатах, дальше — как «не блокировать».

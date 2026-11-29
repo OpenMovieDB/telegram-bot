@@ -367,6 +367,31 @@ export class AccountClient {
     }, `getUsage(${accountId})`);
   }
 
+  // The owner's moderation decision «оставить в чатах» (keep or unban) is stored
+  // in account by Telegram id — no account and no API key are created for it.
+  async allowInChats(telegramId: number, requestId?: string): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.put(`${this.baseUrl}/svc/chat-allowed/${telegramId}`, null, {
+          headers: this.headers(requestId),
+          timeout: 5000,
+        }),
+      );
+    }, `allowInChats(${telegramId})`);
+  }
+
+  async isAllowedInChats(telegramId: number, requestId?: string): Promise<boolean> {
+    return this.withRetry(async () => {
+      const { data } = await lastValueFrom(
+        this.httpService.get<{ allowed: boolean }>(`${this.baseUrl}/svc/chat-allowed/${telegramId}`, {
+          headers: this.headers(requestId),
+          timeout: 5000,
+        }),
+      );
+      return data.allowed === true;
+    }, `isAllowedInChats(${telegramId})`);
+  }
+
   // account asks Telegram about the community chat and the developer channel and
   // issues, stops or resumes the free key accordingly — the bot only renders the
   // answer. 503 means Telegram did not answer; retried like any 5xx.
