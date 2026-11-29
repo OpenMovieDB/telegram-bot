@@ -153,7 +153,7 @@ describe('Модерация: незнакомец в чате канала @mdw
     expect(text).toContain('https://t.me/c/2098724877/40');
     expect(extra.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data)).toEqual([
       `modban_555_${CHANNEL_CHAT}_40`,
-      `modkeep_555_${CHANNEL_CHAT}`,
+      'modkeep_555',
     ]);
     // Ничего не удаляется и не банится без решения владельца
     expect(telegram.banChatMember).not.toHaveBeenCalled();
@@ -277,47 +277,76 @@ describe('Модерация: «заблокировать» удаляет вс
     expect(press.editMessageText.mock.calls[0][0]).toContain('Не удалось заблокировать');
   });
 
-  it('разбан снимает бан во всех модерируемых чатах', async () => {
-    const { update, telegram } = setup();
+  it('разбан снимает бан во всех чатах, ключ API не выдаёт и больше не проверяет', async () => {
+    const { update, telegram, accountClient } = setup();
+    const press = pressData('unban_555', /^unban_(\d+)$/);
 
-    await update.onUnbanUser(pressData('unban_555', /^unban_(\d+)$/));
+    await update.onUnbanUser(press);
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 80, STRANGER) as any);
 
     expect(telegram.unbanChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual(
       [COMMUNITY, CHANNEL_CHAT].sort(),
     );
+    expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
+    expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
+    expect(press.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
+    expect(press.editMessageText.mock.calls[0][0]).not.toContain('Токен');
+    expect(telegram.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('Telegram не снял бан ни в одном чате — владелец видит ошибку', async () => {
+    const { update, telegram } = setup();
+    telegram.unbanChatMember.mockRejectedValue(new Error('not enough rights'));
+    const press = pressData('unban_555', /^unban_(\d+)$/);
+
+    await update.onUnbanUser(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('Ошибка при разбане');
   });
 });
 
+// Владелец 2026-11-30: «он там не обязхательно будет в апи моем тогда а чисто в чатах то есть токен не нужно ему
+// давать» — «не блокировать» не заводит аккаунт и не выдаёт ключ API.
 describe('Модерация: «не блокировать»', () => {
-  it('в обсуждении канала: сообщение остаётся, но in_chat сообщества не отмечается', async () => {
-    const { update, telegram, accountClient } = setup();
-    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+  for (const [name, chat, msg] of [
+    ['в обсуждении канала', CHANNEL_CHAT, 40],
+    ['в сообществе', COMMUNITY, 10],
+  ] as const) {
+    it(`${name}: сообщение остаётся, аккаунт и ключ API не заводятся`, async () => {
+      const { update, telegram, accountClient } = setup();
+      await update.onGroupText(groupMessage(chat, msg, STRANGER) as any);
 
-    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
+      const press = adminPress(telegram.sendMessage, 1);
+      await update.onModerationKeep(press);
 
-    expect(accountClient.upsertByTelegramId).toHaveBeenCalledWith(STRANGER, 'u555');
-    expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
-    expect(telegram.deleteMessage).not.toHaveBeenCalled();
-    expect(telegram.banChatMember).not.toHaveBeenCalled();
-  });
+      expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
+      expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
+      expect(telegram.deleteMessage).not.toHaveBeenCalled();
+      expect(telegram.banChatMember).not.toHaveBeenCalled();
+      expect(press.editMessageText.mock.calls[0][0]).toContain('не заблокирован');
+    });
+  }
 
-  it('в сообществе: in_chat отмечается, как раньше', async () => {
-    const { update, telegram, accountClient } = setup();
-    await update.onGroupText(groupMessage(COMMUNITY, 10, STRANGER) as any);
-
-    await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
-
-    expect(accountClient.updateTelegramProfile).toHaveBeenCalledWith(`acc-${STRANGER}`, { inChat: true });
-  });
-
-  it('после «не блокировать» его сообщения больше не приходят на модерацию', async () => {
+  it('после «не блокировать» его сообщения в обоих чатах больше не приходят на модерацию', async () => {
     const { update, telegram } = setup();
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
     await update.onModerationKeep(adminPress(telegram.sendMessage, 1));
 
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 70, STRANGER) as any);
+    await update.onGroupText(groupMessage(COMMUNITY, 71, STRANGER) as any);
 
     expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('кнопка «не блокировать» из старого уведомления работает', async () => {
+    const { update, accountClient } = setup();
+    const press = pressData('modkeep_555', MODERATION_KEEP_ACTION);
+
+    await update.onModerationKeep(press);
+
+    expect(press.match).not.toBeNull();
+    expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
+    expect(press.answerCbQuery).toHaveBeenCalledWith('✅ Оставлено без блокировки');
   });
 });
 

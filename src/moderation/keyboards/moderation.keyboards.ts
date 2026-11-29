@@ -1,7 +1,7 @@
-// Кнопки решения по сообщению несут чат: модерируется несколько чатов. Кнопки,
+// Кнопка бана несёт чат сообщения: модерируется несколько чатов. Кнопки,
 // отправленные до этого, чата не несут — сообщение в них из CHAT_ID.
 export const MODERATION_BAN_ACTION = /^modban_(\d+)(?:_(-\d+))?_(\d+)$/;
-export const MODERATION_KEEP_ACTION = /^modkeep_(\d+)(?:_(-\d+))?$/;
+export const MODERATION_KEEP_ACTION = /^modkeep_(\d+)$/;
 
 export const createReviewKeyboard = (userId: number, chatId: number, messageId: number) => ({
   reply_markup: {
@@ -15,7 +15,7 @@ export const createReviewKeyboard = (userId: number, chatId: number, messageId: 
       [
         {
           text: '✅ Не блокировать',
-          callback_data: `modkeep_${userId}_${chatId}`,
+          callback_data: `modkeep_${userId}`,
         },
       ],
     ],

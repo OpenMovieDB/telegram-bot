@@ -273,15 +273,12 @@ export class ModerationService {
     }
   }
 
-  // Решение владельца «не блокировать»: сообщение остаётся, пользователь регистрируется
-  // и больше не попадает на проверку. Ключ в Dragonfly решение не хранит: он вытесняется.
-  // in_chat отмечается только для сообщества: писавший в обсуждении канала в нём не состоит.
-  async approveUser(userId: number, username: string | undefined, chatId: number | undefined): Promise<void> {
+  // Решение владельца «не блокировать»: сообщение остаётся, пользователь больше не
+  // попадает на проверку. Аккаунт и ключ API ему не заводятся: он участник чата, не
+  // обязательно клиент API. Решение живёт только в кэше бота; Dragonfly в cache_mode
+  // может его вытеснить — тогда владелец получит вопрос по нему повторно.
+  async approveUser(userId: number): Promise<void> {
     try {
-      const user = await this.accountClient.upsertByTelegramId(userId, username);
-      if (this.isCommunityChat(chatId ?? this.chatId)) {
-        await this.accountClient.updateTelegramProfile(user.id, { inChat: true });
-      }
       await this.cacheUserCheck(userId, true, this.APPROVED_TTL);
       await this.redis.del(`${this.SPAM_PENDING_PREFIX}${userId}`, `${this.SPAM_CHECK_PREFIX}${userId}`);
 
@@ -291,34 +288,28 @@ export class ModerationService {
     }
   }
 
-  async unbanUser(userId: number, username: string): Promise<AccountResponseDto | null> {
+  // Разбан: бан снимается во всех модерируемых чатах, дальше — как «не блокировать».
+  // Ключ API не выдаётся. true — хотя бы в одном чате Telegram бан снял.
+  async unbanUser(userId: number): Promise<boolean> {
     try {
-      this.logger.log(`Unbanning user ${userId} (@${username}) by admin request`);
+      this.logger.log(`Unbanning user ${userId} by admin request`);
 
-      // Бан ставится во всех модерируемых чатах — и снимается во всех
+      let unbanned = false;
       for (const id of this.moderatedChatIds) {
-        await SafeTelegramHelper.safeSend(
+        const result = await SafeTelegramHelper.safeSend(
           () => this.bot.telegram.unbanChatMember(id, userId, { only_if_banned: true }),
           `Unban user ${userId} in chat ${id}`,
         );
+        unbanned = unbanned || result !== undefined;
       }
+      if (!unbanned) return false;
 
-      // Регистрируем в account-service (дефолтный бесплатный тариф + токен)
-      const newUser = await this.accountClient.upsertByTelegramId(userId, username);
-      await this.accountClient.updateTelegramProfile(newUser.id, { inChat: true });
-
-      // Обновляем кэш
-      await this.cacheUserCheck(userId, true);
-
-      // Очищаем кулдаун для проверок и ожидание решения
-      await this.redis.del(`${this.SPAM_CHECK_PREFIX}${userId}`, `${this.SPAM_PENDING_PREFIX}${userId}`);
-
-      this.logger.log(`Successfully unbanned and registered user ${userId} (@${username})`);
-
-      return newUser;
+      await this.approveUser(userId);
+      this.logger.log(`Unbanned user ${userId}`);
+      return true;
     } catch (error) {
       this.logger.error(`Error unbanning user ${userId}:`, error);
-      return null;
+      return false;
     }
   }
 

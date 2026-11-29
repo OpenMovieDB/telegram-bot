@@ -473,12 +473,7 @@ export class BotUpdate {
 
     try {
       const userId = parseInt(ctx.match[1]);
-      const chatId = ctx.match[2] ? parseInt(ctx.match[2]) : undefined;
-      const callbackQuery = ctx.update.callback_query;
-      const originalMessage =
-        'message' in callbackQuery && 'text' in callbackQuery.message ? callbackQuery.message.text : '';
-      const username = originalMessage.match(/Username: @([^\n]+)/)?.[1];
-      await this.moderationService.approveUser(userId, username, chatId);
+      await this.moderationService.approveUser(userId);
 
       await SafeTelegramHelper.safeSend(
         () =>
@@ -524,17 +519,14 @@ export class BotUpdate {
       const usernameMatch = originalMessage.match(/Username: @([^\n]+)/);
       const username = usernameMatch ? usernameMatch[1] : 'Unknown';
 
-      const user = await this.moderationService.unbanUser(userId, username);
+      const unbanned = await this.moderationService.unbanUser(userId);
 
-      if (user) {
+      if (unbanned) {
         await SafeTelegramHelper.safeSend(
           () =>
             ctx.editMessageText(
-              `✅ Пользователь ${userId} (@${username}) разбанен и зарегистрирован в account-service\n\n` +
-                `🆔 Telegram ID: ${user.telegram_id ?? userId}\n` +
-                `🏷 Токен: ${user.api_key}\n` +
-                `📅 Создан: ${new Date().toLocaleString('ru-RU')}\n\n` +
-                `Пользователь теперь может писать в чате (токен он получит сам по /start).`,
+              `✅ Пользователь ${userId} (@${username}) разбанен во всех чатах и больше не проверяется.\n\n` +
+                `Ключ API ему не выдавался: если он нужен, человек получит его сам по /start.`,
               createUnbanConfirmationKeyboard(userId),
             ),
           `Edit message after unban user ${userId}`,
