@@ -10,7 +10,7 @@ import { AccountResponseDto } from '../account/dto/account-response.dto';
 import { Context } from '../interfaces/context.interface';
 import { BOT_NAME } from '../constants/bot-name.const';
 import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
-import { CHANNEL_DISCUSSION_CHAT_ID } from '../constants/chats.const';
+import { CHANNEL_DISCUSSION_CHAT_ID, DEVELOPER_CHANNEL_ID } from '../constants/chats.const';
 import { createReviewKeyboard } from './keyboards/moderation.keyboards';
 
 @Injectable()
@@ -18,9 +18,12 @@ export class ModerationService {
   private readonly logger = new Logger(ModerationService.name);
   private readonly redis: Redis;
   private readonly chatId: number;
+  private readonly channelId: number;
   private readonly adminChatId: number;
-  // Чаты под модерацией: сообщество @omdb_dev (CHAT_ID) и обсуждение канала @mdwit0r.
+  // Чаты под модерацией входящих сообщений: сообщество @omdb_dev (CHAT_ID) и обсуждение канала @mdwit0r.
   private readonly moderatedChatIds: number[];
+  // Все площадки для бана/разбана: сообщество @omdb_dev, канал @mdwit0r и обсуждение канала.
+  private readonly banTargetIds: number[];
 
   private readonly SPAM_USER_PREFIX = 'spam:user:';
   private readonly SPAM_CHECK_PREFIX = 'spam:checked:';
@@ -40,17 +43,14 @@ export class ModerationService {
   ) {
     this.redis = this.redisService.getOrThrow();
     this.chatId = Number(configService.get('CHAT_ID'));
+    this.channelId = Number(configService.get('CHANNEL_ID')) || DEVELOPER_CHANNEL_ID;
     this.adminChatId = Number(configService.get('ADMIN_CHAT_ID'));
     this.moderatedChatIds = [this.chatId, CHANNEL_DISCUSSION_CHAT_ID];
+    this.banTargetIds = [this.chatId, this.channelId, CHANNEL_DISCUSSION_CHAT_ID];
   }
 
   isModeratedChat(chatId: number): boolean {
     return this.moderatedChatIds.includes(chatId);
-  }
-
-  // Сообщество @omdb_dev: вступление в него регистрирует аккаунт и отмечает in_chat.
-  isCommunityChat(chatId: number): boolean {
-    return chatId === this.chatId;
   }
 
   async checkAndModerateUser(ctx: Context & { update: any }): Promise<void> {
@@ -235,17 +235,18 @@ export class ModerationService {
     return `https://t.me/c/${raw.slice(4)}/${messageId}`;
   }
 
-  // Решение владельца «заблокировать»: бан во всех модерируемых чатах + удаление
-  // всех его сообщений, накопленных за время проверки, каждое в своём чате.
+  // Решение владельца «заблокировать»: бан везде (@omdb_dev, @mdwit0r, обсуждение
+  // канала) с revoke_messages: true + удаление накопленных сообщений + очистка
+  // пользователя из group_members, channel_members и chat_allowed.
   // chatId/messageId — сообщение с кнопки; кнопки до чатов в данных указывают на CHAT_ID.
   async banUser(userId: number, chatId: number | undefined, messageId: number): Promise<boolean> {
     try {
-      this.logger.log(`Banning user ${userId} by admin decision, deleting messages pending review`);
+      this.logger.log(`Banning user ${userId} by admin decision across group, channel, and discussion`);
 
       let banned = false;
-      for (const id of this.moderatedChatIds) {
+      for (const id of this.banTargetIds) {
         const result = await SafeTelegramHelper.safeSend(
-          () => this.bot.telegram.banChatMember(id, userId),
+          () => this.bot.telegram.banChatMember(id, userId, undefined, { revoke_messages: true }),
           `Ban user ${userId} in chat ${id} by admin decision`,
         );
         banned = banned || result !== undefined;
@@ -268,6 +269,10 @@ export class ModerationService {
         );
       }
 
+      if (banned) {
+        await this.cleanupBannedUserRecords(userId);
+      }
+
       await this.cacheUserCheck(userId, false);
       await this.redis.del(pendingKey);
 
@@ -277,6 +282,21 @@ export class ModerationService {
     } catch (error) {
       this.logger.error(`Error banning user ${userId}:`, error);
       return false;
+    }
+  }
+
+  private async cleanupBannedUserRecords(userId: number): Promise<void> {
+    const cleanups: Array<[string, () => Promise<void>]> = [
+      ['group_members', () => this.accountClient.removeCommunityMember('group', userId)],
+      ['channel_members', () => this.accountClient.removeCommunityMember('channel', userId)],
+      ['chat_allowed', () => this.accountClient.disallowInChats(userId)],
+    ];
+    for (const [target, run] of cleanups) {
+      try {
+        await run();
+      } catch (error) {
+        this.logger.error(`Failed to remove banned user ${userId} from ${target}: ${(error as Error).message}`);
+      }
     }
   }
 
@@ -293,10 +313,10 @@ export class ModerationService {
     this.logger.log(`Admin approved user ${userId}, message kept in chat`);
   }
 
-  // Разбан = «не блокировать» + снятие бана во всех модерируемых чатах. Сначала
-  // сохраняется решение: если account не ответил, в Telegram ничего не меняется и
-  // повтор кнопки начинает с чистого листа; повтор после сохранения безвреден.
-  // Ключ API не выдаётся. true — решение сохранено и хотя бы в одном чате бан снят.
+  // Разбан = «не блокировать» + снятие бана везде (@omdb_dev, @mdwit0r, обсуждение).
+  // Сначала сохраняется решение: если account не ответил, в Telegram ничего не меняется
+  // и повтор кнопки начинает с чистого листа; повтор после сохранения безвреден.
+  // Ключ API не выдаётся. true — решение сохранено и хотя бы в одном месте бан снят.
   async unbanUser(userId: number): Promise<boolean> {
     try {
       this.logger.log(`Unbanning user ${userId} by admin request`);
@@ -304,7 +324,7 @@ export class ModerationService {
       await this.approveUser(userId);
 
       let unbanned = false;
-      for (const id of this.moderatedChatIds) {
+      for (const id of this.banTargetIds) {
         const result = await SafeTelegramHelper.safeSend(
           () => this.bot.telegram.unbanChatMember(id, userId, { only_if_banned: true }),
           `Unban user ${userId} in chat ${id}`,

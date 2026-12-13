@@ -20,6 +20,15 @@ import { ConfirmTelegramAuthResponseDto } from './dto/confirm-telegram-auth-resp
 import { AuthApiError, AuthClient } from '../auth/auth.client';
 import { AuthTelegramRequestResponse, AuthUserResponse } from '../auth/dto/auth-user-response.dto';
 
+export type CommunityScope = 'group' | 'channel';
+
+export interface CommunityMemberPayload {
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  status: string;
+}
+
 export class TelegramAuthTokenExpiredError extends Error {
   constructor(public readonly token: string) {
     super(`telegram auth token expired or unknown: ${token.slice(0, 8)}…`);
@@ -380,6 +389,17 @@ export class AccountClient {
     }, `allowInChats(${telegramId})`);
   }
 
+  async disallowInChats(telegramId: number, requestId?: string): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.delete(`${this.baseUrl}/svc/chat-allowed/${telegramId}`, {
+          headers: this.headers(requestId),
+          timeout: 5000,
+        }),
+      );
+    }, `disallowInChats(${telegramId})`);
+  }
+
   async isAllowedInChats(telegramId: number, requestId?: string): Promise<boolean> {
     return this.withRetry(async () => {
       const { data } = await lastValueFrom(
@@ -390,6 +410,44 @@ export class AccountClient {
       );
       return data.allowed === true;
     }, `isAllowedInChats(${telegramId})`);
+  }
+
+  // Separate community chat (@omdb_dev) and developer channel (@mdwit0r) rosters
+  // stored in account (group_members / channel_members) without creating API accounts.
+  async upsertCommunityMember(
+    scope: CommunityScope,
+    telegramId: number,
+    member: CommunityMemberPayload,
+    requestId?: string,
+  ): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.put(
+          `${this.baseUrl}/svc/community-members/${scope}/${telegramId}`,
+          {
+            username: member.username ?? '',
+            first_name: member.first_name ?? '',
+            last_name: member.last_name ?? '',
+            status: member.status,
+          },
+          {
+            headers: this.headers(requestId),
+            timeout: 5000,
+          },
+        ),
+      );
+    }, `upsertCommunityMember(${scope}, ${telegramId})`);
+  }
+
+  async removeCommunityMember(scope: CommunityScope, telegramId: number, requestId?: string): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.delete(`${this.baseUrl}/svc/community-members/${scope}/${telegramId}`, {
+          headers: this.headers(requestId),
+          timeout: 5000,
+        }),
+      );
+    }, `removeCommunityMember(${scope}, ${telegramId})`);
   }
 
   // account asks Telegram about the community chat and the developer channel and

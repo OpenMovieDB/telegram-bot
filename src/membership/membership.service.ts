@@ -1,13 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectBot } from 'nestjs-telegraf';
 import { Markup, Telegraf } from 'telegraf';
-import { ChatMemberUpdated } from 'typegram/manage';
+import { ChatMember, ChatMemberUpdated } from 'typegram/manage';
 import { BOT_NAME } from '../constants/bot-name.const';
 import { BUTTONS, MEMBERSHIP_BUTTONS } from '../constants/buttons.const';
+import { DEVELOPER_CHANNEL_ID } from '../constants/chats.const';
 import { MEMBERSHIP } from '../constants/scenes.const';
 import { CommandEnum } from '../enum/command.enum';
 import { Context } from '../interfaces/context.interface';
-import { AccountClient } from '../account/account.client';
+import { AccountClient, CommunityScope } from '../account/account.client';
 import { MembershipCheckWire } from '../account/dto/account-response.dto';
 import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
 import { accountTariffName } from '../utils/tariff-display.util';
@@ -22,15 +24,23 @@ export interface MembershipScreen {
 // The free key is held by the community chat and the developer channel. account
 // decides (key_state and the membership check); this service only renders the
 // answer: the steps in the message the user is looking at, and a notice when
-// the key stops or works again.
+// the key stops or works again. It also syncs all chat_member joins/leaves into
+// account's separate group_members and channel_members tables without creating
+// API accounts.
 @Injectable()
 export class MembershipService {
   private readonly logger = new Logger(MembershipService.name);
+  private readonly chatId: number;
+  private readonly channelId: number;
 
   constructor(
     @InjectBot(BOT_NAME) private readonly bot: Telegraf<Context>,
     private readonly accountClient: AccountClient,
-  ) {}
+    private readonly configService: ConfigService,
+  ) {
+    this.chatId = Number(this.configService.get('CHAT_ID'));
+    this.channelId = Number(this.configService.get('CHANNEL_ID')) || DEVELOPER_CHANNEL_ID;
+  }
 
   // The free tariff was picked: the first unmet step, or the key right away when
   // the user is already in the chat and on the channel.
@@ -83,13 +93,16 @@ export class MembershipService {
     await this.show(ctx, this.stoppedScreen(accountTariffName(account.tariff), check));
   }
 
-  // A member joined or left the chat or the channel. Only the two transitions
-  // the user must know about produce a message: the key stopped, the key works
-  // again. account locks the row, so a concurrent «проверить» and this event
-  // report the transition once.
+  // A member joined or left the chat or the channel. Every non-bot join/update
+  // in @omdb_dev or @mdwit0r is synced into account's group_members /
+  // channel_members without creating an API account; leaves/kicks delete the row.
+  // For existing API accounts, only the two transitions the user must know about
+  // produce a message: the key stopped, the key works again.
   async onChatMember(update: ChatMemberUpdated): Promise<void> {
     const user = update.new_chat_member.user;
     if (user.is_bot) return;
+
+    await this.syncCommunityMember(update);
 
     const account = await this.accountClient.getByTelegramId(user.id);
     if (!account) return;
@@ -99,6 +112,34 @@ export class MembershipService {
       await this.send(user.id, this.stoppedScreen(accountTariffName(account.tariff), check));
     } else if (check.key_state_before === 'stopped' && check.key_state === 'active') {
       await this.send(user.id, { text: MEMBERSHIP.resumed, keyboard: Markup.inlineKeyboard([]) });
+    }
+  }
+
+  private resolveScope(chatId?: number): CommunityScope | null {
+    if (chatId === this.chatId) return 'group';
+    if (chatId === this.channelId) return 'channel';
+    return null;
+  }
+
+  private async syncCommunityMember(update: ChatMemberUpdated): Promise<void> {
+    const scope = this.resolveScope(update.chat?.id);
+    if (!scope) return;
+
+    const member = update.new_chat_member;
+    const user = member.user;
+    try {
+      if (isActiveChatMember(member)) {
+        await this.accountClient.upsertCommunityMember(scope, user.id, {
+          username: user.username ?? '',
+          first_name: user.first_name ?? '',
+          last_name: user.last_name ?? '',
+          status: member.status,
+        });
+      } else {
+        await this.accountClient.removeCommunityMember(scope, user.id);
+      }
+    } catch (error) {
+      this.logger.error(`syncCommunityMember(${scope}, ${user.id}) failed: ${(error as Error).message}`);
     }
   }
 
@@ -169,4 +210,14 @@ export class MembershipService {
 
 function unmetAlert(check: MembershipCheckWire): string {
   return check.in_chat ? MEMBERSHIP.notInChannel : MEMBERSHIP.notInChat;
+}
+
+function isActiveChatMember(member: ChatMember): boolean {
+  if (member.status === 'creator' || member.status === 'administrator' || member.status === 'member') {
+    return true;
+  }
+  if (member.status === 'restricted') {
+    return member.is_member === true;
+  }
+  return false;
 }

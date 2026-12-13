@@ -1,16 +1,19 @@
 import { BotUpdate } from '../bot.update';
-import { CHANNEL_DISCUSSION_CHAT_ID } from '../constants/chats.const';
+import { CHANNEL_DISCUSSION_CHAT_ID, DEVELOPER_CHANNEL_ID } from '../constants/chats.const';
 import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
+import { MembershipService } from '../membership/membership.service';
 import { MODERATION_BAN_ACTION, MODERATION_KEEP_ACTION } from './keyboards/moderation.keyboards';
 import { ModerationService } from './moderation.service';
 
 // Требование владельца 2026-11-30: «проверять в группе и в чате юзеров … чат канал @mdwit0r / Можно так же мне
 // слать как в чата omdb если пользователь нам неизвестен он не наш клиент - то предлагать его мне на модерацию
-// если я баню удалять все». Путь: апдейт Telegram → BotUpdate → ModerationService → Telegram/account.
+// если я баню удалять все». Путь: апдейт Telegram → BotUpdate → ModerationService/MembershipService → Telegram/account.
 // Подменён только внешний мир: Bot API, account-service, Redis.
 
 const COMMUNITY = -1001665946947; // @omdb_dev, CHAT_ID в проде
+const CHANNEL = DEVELOPER_CHANNEL_ID; // @mdwit0r
 const CHANNEL_CHAT = CHANNEL_DISCUSSION_CHAT_ID; // обсуждение канала @mdwit0r
+const ALL_BAN_TARGETS = [COMMUNITY, CHANNEL, CHANNEL_CHAT];
 const ADMIN = 776078743;
 const STRANGER = 555;
 const CLIENT = 777;
@@ -50,11 +53,20 @@ class FakeRedis {
   }
 }
 
-// chatAllowed — таблица account chat_allowed: живёт дольше бота и его кэша.
+// chatAllowed, groupMembers, channelMembers — таблицы в account: живут дольше бота и его кэша.
 function setup(
-  opts: { accountDown?: boolean; banFails?: boolean; allowFails?: boolean; chatAllowed?: Set<number> } = {},
+  opts: {
+    accountDown?: boolean;
+    banFails?: boolean;
+    allowFails?: boolean;
+    chatAllowed?: Set<number>;
+    groupMembers?: Map<number, any>;
+    channelMembers?: Map<number, any>;
+  } = {},
 ) {
   const chatAllowed = opts.chatAllowed ?? new Set<number>();
+  const groupMembers = opts.groupMembers ?? new Map<number, any>();
+  const channelMembers = opts.channelMembers ?? new Map<number, any>();
   const telegram = {
     sendMessage: jest.fn().mockResolvedValue({ message_id: 1 }),
     banChatMember: opts.banFails
@@ -74,9 +86,29 @@ function setup(
       if (opts.accountDown || opts.allowFails) throw new Error('account unavailable');
       chatAllowed.add(id);
     }),
+    disallowInChats: jest.fn(async (id: number) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      chatAllowed.delete(id);
+    }),
     isAllowedInChats: jest.fn(async (id: number) => {
       if (opts.accountDown) throw new Error('account unavailable');
       return chatAllowed.has(id);
+    }),
+    upsertCommunityMember: jest.fn(async (scope: 'group' | 'channel', id: number, member: any) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      (scope === 'group' ? groupMembers : channelMembers).set(id, member);
+    }),
+    removeCommunityMember: jest.fn(async (scope: 'group' | 'channel', id: number) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      (scope === 'group' ? groupMembers : channelMembers).delete(id);
+    }),
+    checkMembership: jest.fn().mockResolvedValue({
+      membership_required: false,
+      telegram_linked: true,
+      in_chat: true,
+      in_channel: true,
+      key_state: 'active',
+      key_state_before: 'active',
     }),
   };
   const redis = new FakeRedis();
@@ -87,19 +119,19 @@ function setup(
     { getOrThrow: () => redis } as any,
     config as any,
   );
-  const botService = { createInvitedUser: jest.fn(), leftTheChat: jest.fn() };
+  const membership = new MembershipService({ telegram } as any, accountClient as any, config as any);
   const update = new BotUpdate(
     {} as any,
-    botService as any,
+    {} as any,
     {} as any,
     config as any,
     {} as any,
     moderation,
     {} as any,
     accountClient as any,
-    {} as any,
+    membership,
   );
-  return { update, telegram, accountClient, botService, chatAllowed };
+  return { update, telegram, accountClient, chatAllowed, groupMembers, channelMembers };
 }
 
 function groupMessage(
@@ -254,51 +286,64 @@ describe('Модерация: сообщество @omdb_dev работает к
 });
 
 describe('Модерация: «заблокировать» удаляет всё', () => {
-  it('бан снимает все сообщения незнакомца в обоих чатах и банит его в обоих', async () => {
-    const { update, telegram } = setup();
+  it('бан сносит все сообщения, банит везде (группа, канал, обсуждение) с revoke_messages и чистит базы', async () => {
+    const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const channelMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const chatAllowed = new Set<number>();
+    const { update, telegram } = setup({ groupMembers, channelMembers, chatAllowed });
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 41, STRANGER) as any);
     await update.onGroupText(groupMessage(COMMUNITY, 12, STRANGER) as any);
+    chatAllowed.add(STRANGER);
 
     const press = adminPress(telegram.sendMessage, 0);
     await update.onModerationBan(press);
 
-    expect(telegram.banChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual([COMMUNITY, CHANNEL_CHAT].sort());
+    expect(telegram.banChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual([...ALL_BAN_TARGETS].sort());
+    for (const call of telegram.banChatMember.mock.calls) {
+      expect(call[1]).toBe(STRANGER);
+      expect(call[3]).toEqual({ revoke_messages: true });
+    }
     expect(telegram.deleteMessage.mock.calls.map((c: any[]) => `${c[0]}:${c[1]}`).sort()).toEqual(
       [`${CHANNEL_CHAT}:40`, `${CHANNEL_CHAT}:41`, `${COMMUNITY}:12`].sort(),
     );
+    expect(groupMembers.has(STRANGER)).toBe(false);
+    expect(channelMembers.has(STRANGER)).toBe(false);
+    expect(chatAllowed.has(STRANGER)).toBe(false);
     expect(press.editMessageText.mock.calls[0][0]).toContain('заблокирован');
   });
 
-  it('кнопка, отправленная до этой правки (без чата), банит и удаляет в сообществе', async () => {
+  it('кнопка, отправленная до этой правки (без чата), банит везде и удаляет в сообществе', async () => {
     const { update, telegram } = setup();
 
     await update.onModerationBan(pressData('modban_555_10', MODERATION_BAN_ACTION));
 
     expect(telegram.deleteMessage).toHaveBeenCalledWith(COMMUNITY, 10);
-    expect(telegram.banChatMember).toHaveBeenCalledWith(COMMUNITY, STRANGER);
+    expect(telegram.banChatMember).toHaveBeenCalledWith(COMMUNITY, STRANGER, undefined, { revoke_messages: true });
+    expect(telegram.banChatMember).toHaveBeenCalledWith(CHANNEL, STRANGER, undefined, { revoke_messages: true });
+    expect(telegram.banChatMember).toHaveBeenCalledWith(CHANNEL_CHAT, STRANGER, undefined, { revoke_messages: true });
   });
 
-  it('Telegram отказал в бане везде — владелец видит «не удалось»', async () => {
-    const { update, telegram } = setup({ banFails: true });
+  it('Telegram отказал в бане везде — владелец видит «не удалось», таблицы участников не тронуты', async () => {
+    const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const { update, telegram } = setup({ banFails: true, groupMembers });
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
 
     const press = adminPress(telegram.sendMessage, 0);
     await update.onModerationBan(press);
 
     expect(press.editMessageText.mock.calls[0][0]).toContain('Не удалось заблокировать');
+    expect(groupMembers.has(STRANGER)).toBe(true);
   });
 
-  it('разбан снимает бан во всех чатах, ключ API не выдаёт и больше не проверяет', async () => {
+  it('разбан снимает бан во всех трёх местах, ключ API не выдаёт и больше не проверяет', async () => {
     const { update, telegram, accountClient } = setup();
     const press = pressData('unban_555', /^unban_(\d+)$/);
 
     await update.onUnbanUser(press);
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 80, STRANGER) as any);
 
-    expect(telegram.unbanChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual(
-      [COMMUNITY, CHANNEL_CHAT].sort(),
-    );
+    expect(telegram.unbanChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual([...ALL_BAN_TARGETS].sort());
     expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
     expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
     expect(press.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
@@ -427,7 +472,7 @@ describe('Модерация: решение владельца хранится
     await up.update.onUnbanUser(retry);
 
     expect(table.has(STRANGER)).toBe(true);
-    expect(up.telegram.unbanChatMember).toHaveBeenCalledTimes(2);
+    expect(up.telegram.unbanChatMember).toHaveBeenCalledTimes(ALL_BAN_TARGETS.length);
     expect(retry.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
   });
 
@@ -445,31 +490,53 @@ describe('Модерация: решение владельца хранится
   });
 });
 
-describe('Вступление и выход', () => {
-  it('вступление в обсуждение канала не делает человека нашим клиентом', async () => {
-    const { update, botService } = setup();
-    const ctx = { chat: { id: CHANNEL_CHAT }, update: { message: { new_chat_members: [{ id: STRANGER }] } } };
+describe('Учёт участников через chat_member (отдельно от API)', () => {
+  const memberUpdate = (chatId: number, userId: number, status: string, extra: Record<string, any> = {}) =>
+    ({
+      update: {
+        chat_member: {
+          chat: { id: chatId },
+          new_chat_member: {
+            status,
+            ...extra,
+            user: { id: userId, is_bot: false, username: `u${userId}`, first_name: 'Name', last_name: 'Last' },
+          },
+        },
+      },
+    } as any);
 
-    await update.onNewChatMembers(ctx as any);
+  it('вступление в группу и канал ведётся в отдельных таблицах без создания API-аккаунтов', async () => {
+    const { update, accountClient, groupMembers, channelMembers } = setup();
 
-    expect(botService.createInvitedUser).not.toHaveBeenCalled();
+    await update.onChatMember(memberUpdate(COMMUNITY, STRANGER, 'member'));
+    await update.onChatMember(memberUpdate(CHANNEL, STRANGER, 'member'));
+
+    expect(groupMembers.get(STRANGER)).toMatchObject({ username: 'u555', first_name: 'Name', status: 'member' });
+    expect(channelMembers.get(STRANGER)).toMatchObject({ username: 'u555', first_name: 'Name', status: 'member' });
+    expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
   });
 
-  it('выход из обсуждения канала не снимает in_chat сообщества', async () => {
-    const { update, botService } = setup();
+  it('выход или кик удаляет только из соответствующей таблицы', async () => {
+    const { update, groupMembers, channelMembers } = setup();
 
-    await update.onLeftChatMember({ chat: { id: CHANNEL_CHAT }, from: { id: CLIENT } } as any);
+    await update.onChatMember(memberUpdate(COMMUNITY, STRANGER, 'member'));
+    await update.onChatMember(memberUpdate(CHANNEL, STRANGER, 'member'));
+    await update.onChatMember(memberUpdate(COMMUNITY, STRANGER, 'left'));
 
-    expect(botService.leftTheChat).not.toHaveBeenCalled();
+    expect(groupMembers.has(STRANGER)).toBe(false);
+    expect(channelMembers.has(STRANGER)).toBe(true);
+
+    await update.onChatMember(memberUpdate(CHANNEL, STRANGER, 'kicked'));
+    expect(channelMembers.has(STRANGER)).toBe(false);
   });
 
-  it('вступление в сообщество и выход из него работают как раньше', async () => {
-    const { update, botService } = setup();
+  it('вступление в обсуждение канала не попадает ни в group_members, ни в channel_members, ни в API', async () => {
+    const { update, accountClient, groupMembers, channelMembers } = setup();
 
-    await update.onNewChatMembers({ chat: { id: COMMUNITY }, update: { message: {} } } as any);
-    await update.onLeftChatMember({ chat: { id: COMMUNITY }, from: { id: CLIENT } } as any);
+    await update.onChatMember(memberUpdate(CHANNEL_CHAT, STRANGER, 'member'));
 
-    expect(botService.createInvitedUser).toHaveBeenCalled();
-    expect(botService.leftTheChat).toHaveBeenCalled();
+    expect(groupMembers.size).toBe(0);
+    expect(channelMembers.size).toBe(0);
+    expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
   });
 });

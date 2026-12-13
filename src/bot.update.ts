@@ -343,21 +343,6 @@ export class BotUpdate {
     }
   }
 
-  @On('new_chat_members')
-  async onNewChatMembers(@Ctx() ctx: Context & { update: any }) {
-    // Регистрирует и отмечает in_chat только вступление в сообщество: вступивший в
-    // обсуждение канала нашим клиентом не становится и проходит модерацию.
-    if (!this.moderationService.isCommunityChat(ctx.chat?.id)) return;
-    await this.botService.createInvitedUser(ctx);
-  }
-
-  @On('left_chat_member')
-  async onLeftChatMember(@Ctx() ctx: Context & { update: any }) {
-    if (!this.moderationService.isCommunityChat(ctx.chat?.id)) return;
-    this.logger.log('left_chat_member', ctx);
-    this.botService.leftTheChat(ctx);
-  }
-
   @On('text')
   async onGroupText(@Ctx() ctx: Context & { update: any }) {
     const message = ctx.update.message;

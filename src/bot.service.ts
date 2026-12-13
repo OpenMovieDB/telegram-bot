@@ -4,7 +4,6 @@ import { Context } from './interfaces/context.interface';
 
 import { InjectBot } from 'nestjs-telegraf';
 import { BOT_NAME } from './constants/bot-name.const';
-import { User as TelegramUser } from 'typegram/manage';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { DateTime } from 'luxon';
@@ -138,31 +137,6 @@ export class BotService {
       if (accounts.length >= total || items.length === 0) break;
     }
     return accounts;
-  }
-
-  async createInvitedUser(ctx: Context) {
-    const members: TelegramUser[] = ctx.update?.['message']?.['new_chat_members'];
-    this.logger.log(`NewChatMembers: ${members.map((member: any) => member.username).join(', ')}`);
-
-    if (members) {
-      for (const member of members) {
-        try {
-          const account = await this.accountClient.upsertByTelegramId(member.id, member?.username || undefined);
-          await this.accountClient.updateTelegramProfile(account.id, { inChat: true });
-          this.logger.log(`Account ${account.id} marked in_chat for telegram ${member.id}`);
-        } catch (e) {
-          this.logger.error(`Failed to register invited user ${member.username} (${member.id}):`, e);
-        }
-      }
-    }
-  }
-
-  async leftTheChat(ctx: Context) {
-    const account = await this.accountClient.getByTelegramId(ctx.from.id);
-    if (!account) return;
-
-    await this.accountClient.updateTelegramProfile(account.id, { inChat: false });
-    this.logger.log(`User ${ctx.from.username} marked out of chat`);
   }
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)

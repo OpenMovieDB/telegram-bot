@@ -1,5 +1,8 @@
 import { MembershipService } from './membership.service';
 import { MembershipCheckWire } from '../account/dto/account-response.dto';
+import { CHANNEL_DISCUSSION_CHAT_ID, DEVELOPER_CHANNEL_ID } from '../constants/chats.const';
+
+const COMMUNITY = -1001665946947;
 
 const account = {
   id: 'acc-1',
@@ -46,9 +49,12 @@ describe('MembershipService', () => {
       getByTelegramId: jest.fn().mockResolvedValue(account),
       getById: jest.fn().mockResolvedValue(account),
       checkMembership: jest.fn(),
+      upsertCommunityMember: jest.fn().mockResolvedValue(undefined),
+      removeCommunityMember: jest.fn().mockResolvedValue(undefined),
     };
     sendMessage = jest.fn().mockResolvedValue(undefined);
-    service = new MembershipService({ telegram: { sendMessage } } as any, accountClient as any);
+    const configService = { get: jest.fn((key: string) => ({ CHAT_ID: String(COMMUNITY) }[key])) };
+    service = new MembershipService({ telegram: { sendMessage } } as any, accountClient as any, configService as any);
   });
 
   describe('steps', () => {
@@ -151,8 +157,32 @@ describe('MembershipService', () => {
   });
 
   describe('chat_member', () => {
-    const update = (userId: number, isBot = false) =>
-      ({ new_chat_member: { user: { id: userId, is_bot: isBot } } } as any);
+    const update = (
+      userId: number,
+      opts: {
+        chatId?: number;
+        status?: string;
+        isMember?: boolean;
+        isBot?: boolean;
+        username?: string;
+        firstName?: string;
+        lastName?: string;
+      } = {},
+    ) =>
+      ({
+        chat: { id: opts.chatId ?? DEVELOPER_CHANNEL_ID },
+        new_chat_member: {
+          status: opts.status ?? 'left',
+          ...(opts.isMember !== undefined ? { is_member: opts.isMember } : {}),
+          user: {
+            id: userId,
+            is_bot: opts.isBot ?? false,
+            username: opts.username,
+            first_name: opts.firstName ?? 'User',
+            last_name: opts.lastName,
+          },
+        },
+      } as any);
 
     it('tells the owner the key stopped, naming what they left', async () => {
       accountClient.checkMembership.mockResolvedValue(check({ in_channel: false, key_state: 'stopped' }));
@@ -166,7 +196,7 @@ describe('MembershipService', () => {
 
     it('tells the owner the key works again', async () => {
       accountClient.checkMembership.mockResolvedValue(check({ key_state_before: 'stopped' }));
-      await service.onChatMember(update(42));
+      await service.onChatMember(update(42, { status: 'member' }));
 
       expect(sendMessage).toHaveBeenCalledWith(42, '✅ Токен снова работает.', expect.anything());
     });
@@ -180,13 +210,66 @@ describe('MembershipService', () => {
       expect(sendMessage).not.toHaveBeenCalled();
     });
 
-    it('ignores bots and users without an account', async () => {
-      await service.onChatMember(update(7, true));
+    it('records group and channel joins even for users without an API account', async () => {
       accountClient.getByTelegramId.mockResolvedValue(null);
-      await service.onChatMember(update(8));
 
+      await service.onChatMember(
+        update(8, { chatId: COMMUNITY, status: 'member', username: 'novice', firstName: 'Ivan', lastName: 'Petrov' }),
+      );
+      await service.onChatMember(
+        update(9, { chatId: DEVELOPER_CHANNEL_ID, status: 'member', username: 'sub', firstName: 'Anna' }),
+      );
+
+      expect(accountClient.upsertCommunityMember).toHaveBeenNthCalledWith(1, 'group', 8, {
+        username: 'novice',
+        first_name: 'Ivan',
+        last_name: 'Petrov',
+        status: 'member',
+      });
+      expect(accountClient.upsertCommunityMember).toHaveBeenNthCalledWith(2, 'channel', 9, {
+        username: 'sub',
+        first_name: 'Anna',
+        last_name: '',
+        status: 'member',
+      });
       expect(accountClient.checkMembership).not.toHaveBeenCalled();
       expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('treats restricted with is_member=true as active and is_member=false/left/kicked as removal', async () => {
+      accountClient.getByTelegramId.mockResolvedValue(null);
+
+      await service.onChatMember(update(10, { chatId: COMMUNITY, status: 'restricted', isMember: true }));
+      await service.onChatMember(update(11, { chatId: COMMUNITY, status: 'restricted', isMember: false }));
+      await service.onChatMember(update(12, { chatId: DEVELOPER_CHANNEL_ID, status: 'kicked' }));
+
+      expect(accountClient.upsertCommunityMember).toHaveBeenCalledWith(
+        'group',
+        10,
+        expect.objectContaining({ status: 'restricted' }),
+      );
+      expect(accountClient.removeCommunityMember).toHaveBeenCalledWith('group', 11);
+      expect(accountClient.removeCommunityMember).toHaveBeenCalledWith('channel', 12);
+    });
+
+    it('ignores bots and chats outside @omdb_dev and @mdwit0r for community rosters', async () => {
+      accountClient.getByTelegramId.mockResolvedValue(null);
+
+      await service.onChatMember(update(7, { chatId: COMMUNITY, status: 'member', isBot: true }));
+      await service.onChatMember(update(13, { chatId: CHANNEL_DISCUSSION_CHAT_ID, status: 'member' }));
+
+      expect(accountClient.upsertCommunityMember).not.toHaveBeenCalled();
+      expect(accountClient.removeCommunityMember).not.toHaveBeenCalled();
+      expect(accountClient.checkMembership).not.toHaveBeenCalled();
+    });
+
+    it('still notifies API account owner if community roster sync fails', async () => {
+      accountClient.upsertCommunityMember.mockRejectedValue(new Error('account down'));
+      accountClient.checkMembership.mockResolvedValue(check({ key_state_before: 'stopped' }));
+
+      await service.onChatMember(update(42, { chatId: COMMUNITY, status: 'member' }));
+
+      expect(sendMessage).toHaveBeenCalledWith(42, '✅ Токен снова работает.', expect.anything());
     });
   });
 });

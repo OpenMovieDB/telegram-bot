@@ -70,7 +70,7 @@ describe('AccountClient (composition facade)', () => {
         },
         {
           provide: HttpService,
-          useValue: { post: jest.fn(), get: jest.fn(), patch: jest.fn(), put: jest.fn() },
+          useValue: { post: jest.fn(), get: jest.fn(), patch: jest.fn(), put: jest.fn(), delete: jest.fn() },
         },
         {
           provide: AuthClient,
@@ -399,6 +399,19 @@ describe('AccountClient (composition facade)', () => {
       expect(authClient.createUser).not.toHaveBeenCalled();
     });
 
+    it('disallowInChats удаляет решение DELETE /svc/chat-allowed/{telegram_id}', async () => {
+      (httpService as any).delete.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.disallowInChats(555, 'req-del');
+
+      expect((httpService as any).delete).toHaveBeenCalledWith(
+        'http://account:8080/svc/chat-allowed/555',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-del' }),
+        }),
+      );
+    });
+
     it.each([
       [{ allowed: true }, true],
       [{ allowed: false }, false],
@@ -408,6 +421,41 @@ describe('AccountClient (composition facade)', () => {
 
       await expect(client.isAllowedInChats(555)).resolves.toBe(want);
       expect(httpService.get).toHaveBeenCalledWith('http://account:8080/svc/chat-allowed/555', expect.anything());
+    });
+  });
+
+  describe('community-members', () => {
+    it('upsertCommunityMember шлёт PUT /svc/community-members/{scope}/{telegram_id} без создания аккаунта', async () => {
+      (httpService as any).put.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.upsertCommunityMember(
+        'group',
+        777,
+        { username: 'vasya', first_name: 'Vasya', last_name: 'Petrov', status: 'member' },
+        'req-up',
+      );
+
+      expect((httpService as any).put).toHaveBeenCalledWith(
+        'http://account:8080/svc/community-members/group/777',
+        { username: 'vasya', first_name: 'Vasya', last_name: 'Petrov', status: 'member' },
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-up' }),
+        }),
+      );
+      expect(authClient.createUser).not.toHaveBeenCalled();
+    });
+
+    it('removeCommunityMember шлёт DELETE /svc/community-members/{scope}/{telegram_id}', async () => {
+      (httpService as any).delete.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.removeCommunityMember('channel', 777, 'req-rm');
+
+      expect((httpService as any).delete).toHaveBeenCalledWith(
+        'http://account:8080/svc/community-members/channel/777',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-rm' }),
+        }),
+      );
     });
   });
 });
