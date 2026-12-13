@@ -29,6 +29,18 @@ export interface CommunityMemberPayload {
   status: string;
 }
 
+export interface BannedMemberPayload {
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  bio?: string;
+  personal_channel_id?: number | null;
+  personal_channel_username?: string;
+  personal_channel_title?: string;
+  sample_message?: string;
+  source?: string;
+}
+
 export class TelegramAuthTokenExpiredError extends Error {
   constructor(public readonly token: string) {
     super(`telegram auth token expired or unknown: ${token.slice(0, 8)}…`);
@@ -448,6 +460,44 @@ export class AccountClient {
         }),
       );
     }, `removeCommunityMember(${scope}, ${telegramId})`);
+  }
+
+  // Profile snapshot (bio, personal channel, sample message) of a banned user
+  // stored in account (banned_members) for spam analysis / future classifier.
+  async recordBannedMember(telegramId: number, member: BannedMemberPayload, requestId?: string): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.put(
+          `${this.baseUrl}/svc/banned-members/${telegramId}`,
+          {
+            username: member.username ?? '',
+            first_name: member.first_name ?? '',
+            last_name: member.last_name ?? '',
+            bio: member.bio ?? '',
+            personal_channel_id: member.personal_channel_id ?? null,
+            personal_channel_username: member.personal_channel_username ?? '',
+            personal_channel_title: member.personal_channel_title ?? '',
+            sample_message: member.sample_message ?? '',
+            source: member.source ?? 'moderation',
+          },
+          {
+            headers: this.headers(requestId),
+            timeout: 5000,
+          },
+        ),
+      );
+    }, `recordBannedMember(${telegramId})`);
+  }
+
+  async removeBannedMember(telegramId: number, requestId?: string): Promise<void> {
+    await this.withRetry(async () => {
+      await lastValueFrom(
+        this.httpService.delete(`${this.baseUrl}/svc/banned-members/${telegramId}`, {
+          headers: this.headers(requestId),
+          timeout: 5000,
+        }),
+      );
+    }, `removeBannedMember(${telegramId})`);
   }
 
   // account asks Telegram about the community chat and the developer channel and

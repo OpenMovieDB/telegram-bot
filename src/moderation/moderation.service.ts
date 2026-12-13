@@ -236,10 +236,15 @@ export class ModerationService {
   }
 
   // Решение владельца «заблокировать»: бан везде (@omdb_dev, @mdwit0r, обсуждение
-  // канала) с revoke_messages: true + удаление накопленных сообщений + очистка
-  // пользователя из group_members, channel_members и chat_allowed.
+  // канала) с revoke_messages: true + удаление накопленных сообщений + сохранение
+  // снимка профиля/био в banned_members + очистка group_members, channel_members и chat_allowed.
   // chatId/messageId — сообщение с кнопки; кнопки до чатов в данных указывают на CHAT_ID.
-  async banUser(userId: number, chatId: number | undefined, messageId: number): Promise<boolean> {
+  async banUser(
+    userId: number,
+    chatId: number | undefined,
+    messageId: number,
+    sampleMessage?: string,
+  ): Promise<boolean> {
     try {
       this.logger.log(`Banning user ${userId} by admin decision across group, channel, and discussion`);
 
@@ -270,6 +275,7 @@ export class ModerationService {
       }
 
       if (banned) {
+        await this.recordBannedProfile(userId, sampleMessage);
         await this.cleanupBannedUserRecords(userId);
       }
 
@@ -282,6 +288,29 @@ export class ModerationService {
     } catch (error) {
       this.logger.error(`Error banning user ${userId}:`, error);
       return false;
+    }
+  }
+
+  private async recordBannedProfile(userId: number, sampleMessage?: string): Promise<void> {
+    try {
+      const chat = (await SafeTelegramHelper.safeSend(
+        () => this.bot.telegram.getChat(userId),
+        `Fetch profile/bio of banned user ${userId}`,
+      )) as any;
+      const personalChat = chat?.personal_chat;
+      await this.accountClient.recordBannedMember(userId, {
+        username: chat?.username ?? '',
+        first_name: chat?.first_name ?? '',
+        last_name: chat?.last_name ?? '',
+        bio: chat?.bio ?? '',
+        personal_channel_id: typeof personalChat?.id === 'number' ? personalChat.id : null,
+        personal_channel_username: personalChat?.username ?? '',
+        personal_channel_title: personalChat?.title ?? '',
+        sample_message: sampleMessage ?? '',
+        source: 'moderation',
+      });
+    } catch (error) {
+      this.logger.error(`Failed to record banned profile for user ${userId}: ${(error as Error).message}`);
     }
   }
 
@@ -332,6 +361,12 @@ export class ModerationService {
         unbanned = unbanned || result !== undefined;
       }
       if (!unbanned) return false;
+
+      try {
+        await this.accountClient.removeBannedMember(userId);
+      } catch (error) {
+        this.logger.error(`Failed to remove unbanned user ${userId} from banned_members: ${(error as Error).message}`);
+      }
 
       this.logger.log(`Unbanned user ${userId}`);
       return true;

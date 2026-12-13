@@ -400,8 +400,10 @@ export class BotUpdate {
         'message' in callbackQuery && 'text' in callbackQuery.message ? callbackQuery.message.text : '';
       const usernameMatch = originalMessage.match(/Username: @([^\n]+)/);
       const username = usernameMatch ? usernameMatch[1] : 'Unknown';
+      const messageMatch = originalMessage.match(/💬 Сообщение: "([\s\S]*?)"(?:\n|$)/);
+      const sampleMessage = messageMatch ? messageMatch[1] : '';
 
-      const banned = await this.moderationService.banUser(userId, chatId, messageId);
+      const banned = await this.moderationService.banUser(userId, chatId, messageId, sampleMessage);
 
       if (banned) {
         await SafeTelegramHelper.safeSend(

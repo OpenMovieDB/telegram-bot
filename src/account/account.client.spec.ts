@@ -458,4 +458,56 @@ describe('AccountClient (composition facade)', () => {
       );
     });
   });
+
+  describe('banned-members', () => {
+    it('recordBannedMember шлёт PUT /svc/banned-members/{telegram_id} с био и личным каналом', async () => {
+      (httpService as any).put.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.recordBannedMember(
+        888,
+        {
+          username: 'spammer',
+          first_name: 'Spam',
+          bio: 'https://t.me/vpn_bot',
+          personal_channel_id: -100999,
+          personal_channel_username: 'vpn_ch',
+          personal_channel_title: 'VPN',
+          sample_message: 'купи впн',
+          source: 'moderation',
+        },
+        'req-ban',
+      );
+
+      expect((httpService as any).put).toHaveBeenCalledWith(
+        'http://account:8080/svc/banned-members/888',
+        {
+          username: 'spammer',
+          first_name: 'Spam',
+          last_name: '',
+          bio: 'https://t.me/vpn_bot',
+          personal_channel_id: -100999,
+          personal_channel_username: 'vpn_ch',
+          personal_channel_title: 'VPN',
+          sample_message: 'купи впн',
+          source: 'moderation',
+        },
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-ban' }),
+        }),
+      );
+    });
+
+    it('removeBannedMember шлёт DELETE /svc/banned-members/{telegram_id}', async () => {
+      (httpService as any).delete.mockReturnValue(of(makeAxiosResponse(null)));
+
+      await client.removeBannedMember(888, 'req-unban');
+
+      expect((httpService as any).delete).toHaveBeenCalledWith(
+        'http://account:8080/svc/banned-members/888',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'X-Service-Token': 'svc-token', 'X-Request-ID': 'req-unban' }),
+        }),
+      );
+    });
+  });
 });

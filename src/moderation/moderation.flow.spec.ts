@@ -62,11 +62,14 @@ function setup(
     chatAllowed?: Set<number>;
     groupMembers?: Map<number, any>;
     channelMembers?: Map<number, any>;
+    bannedMembers?: Map<number, any>;
+    chatProfile?: Record<string, any>;
   } = {},
 ) {
   const chatAllowed = opts.chatAllowed ?? new Set<number>();
   const groupMembers = opts.groupMembers ?? new Map<number, any>();
   const channelMembers = opts.channelMembers ?? new Map<number, any>();
+  const bannedMembers = opts.bannedMembers ?? new Map<number, any>();
   const telegram = {
     sendMessage: jest.fn().mockResolvedValue({ message_id: 1 }),
     banChatMember: opts.banFails
@@ -74,6 +77,15 @@ function setup(
       : jest.fn().mockResolvedValue(true),
     unbanChatMember: jest.fn().mockResolvedValue(true),
     deleteMessage: jest.fn().mockResolvedValue(true),
+    getChat: jest.fn().mockResolvedValue(
+      opts.chatProfile ?? {
+        id: STRANGER,
+        username: `u${STRANGER}`,
+        first_name: 'Spam',
+        bio: 'https://t.me/spam_vpn_bot',
+        personal_chat: { id: -100777, username: 'dirty_ch', title: 'Dirty Channel' },
+      },
+    ),
   };
   const accountClient = {
     getByTelegramId: jest.fn(async (id: number) => {
@@ -101,6 +113,14 @@ function setup(
     removeCommunityMember: jest.fn(async (scope: 'group' | 'channel', id: number) => {
       if (opts.accountDown) throw new Error('account unavailable');
       (scope === 'group' ? groupMembers : channelMembers).delete(id);
+    }),
+    recordBannedMember: jest.fn(async (id: number, member: any) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      bannedMembers.set(id, member);
+    }),
+    removeBannedMember: jest.fn(async (id: number) => {
+      if (opts.accountDown) throw new Error('account unavailable');
+      bannedMembers.delete(id);
     }),
     checkMembership: jest.fn().mockResolvedValue({
       membership_required: false,
@@ -131,7 +151,7 @@ function setup(
     accountClient as any,
     membership,
   );
-  return { update, telegram, accountClient, chatAllowed, groupMembers, channelMembers };
+  return { update, telegram, accountClient, chatAllowed, groupMembers, channelMembers, bannedMembers };
 }
 
 function groupMessage(
@@ -286,11 +306,12 @@ describe('Модерация: сообщество @omdb_dev работает к
 });
 
 describe('Модерация: «заблокировать» удаляет всё', () => {
-  it('бан сносит все сообщения, банит везде (группа, канал, обсуждение) с revoke_messages и чистит базы', async () => {
+  it('бан сносит все сообщения, банит везде (группа, канал, обсуждение) с revoke_messages, пишет био в banned_members и чистит базы', async () => {
     const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
     const channelMembers = new Map([[STRANGER, { status: 'member' }]]);
     const chatAllowed = new Set<number>();
-    const { update, telegram } = setup({ groupMembers, channelMembers, chatAllowed });
+    const bannedMembers = new Map<number, any>();
+    const { update, telegram } = setup({ groupMembers, channelMembers, chatAllowed, bannedMembers });
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 41, STRANGER) as any);
     await update.onGroupText(groupMessage(COMMUNITY, 12, STRANGER) as any);
@@ -310,6 +331,17 @@ describe('Модерация: «заблокировать» удаляет вс
     expect(groupMembers.has(STRANGER)).toBe(false);
     expect(channelMembers.has(STRANGER)).toBe(false);
     expect(chatAllowed.has(STRANGER)).toBe(false);
+    expect(bannedMembers.get(STRANGER)).toEqual({
+      username: `u${STRANGER}`,
+      first_name: 'Spam',
+      last_name: '',
+      bio: 'https://t.me/spam_vpn_bot',
+      personal_channel_id: -100777,
+      personal_channel_username: 'dirty_ch',
+      personal_channel_title: 'Dirty Channel',
+      sample_message: 'купи крипту',
+      source: 'moderation',
+    });
     expect(press.editMessageText.mock.calls[0][0]).toContain('заблокирован');
   });
 
@@ -336,14 +368,16 @@ describe('Модерация: «заблокировать» удаляет вс
     expect(groupMembers.has(STRANGER)).toBe(true);
   });
 
-  it('разбан снимает бан во всех трёх местах, ключ API не выдаёт и больше не проверяет', async () => {
-    const { update, telegram, accountClient } = setup();
+  it('разбан снимает бан во всех трёх местах, удаляет из banned_members, ключ API не выдаёт и больше не проверяет', async () => {
+    const bannedMembers = new Map([[STRANGER, { bio: 'spam' }]]);
+    const { update, telegram, accountClient } = setup({ bannedMembers });
     const press = pressData('unban_555', /^unban_(\d+)$/);
 
     await update.onUnbanUser(press);
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 80, STRANGER) as any);
 
     expect(telegram.unbanChatMember.mock.calls.map((c: any[]) => c[0]).sort()).toEqual([...ALL_BAN_TARGETS].sort());
+    expect(bannedMembers.has(STRANGER)).toBe(false);
     expect(accountClient.upsertByTelegramId).not.toHaveBeenCalled();
     expect(accountClient.updateTelegramProfile).not.toHaveBeenCalled();
     expect(press.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
