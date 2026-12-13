@@ -13,6 +13,28 @@ import { SafeTelegramHelper } from '../helpers/safe-telegram.helper';
 import { CHANNEL_DISCUSSION_CHAT_ID, DEVELOPER_CHANNEL_ID } from '../constants/chats.const';
 import { createReviewKeyboard } from './keyboards/moderation.keyboards';
 
+const REVIEW_NO_TEXT_PLACEHOLDER = 'Без текста (медиа или другой тип сообщения)';
+
+interface TelegramUserChatInfo {
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  bio?: string;
+  personal_chat?: {
+    id?: number;
+    username?: string;
+    title?: string;
+  };
+}
+
+// Извлекает текст спам-сообщения из текста уведомления админу (один формат с
+// sendAdminReviewRequest). Заглушка для медиа без текста превращается в ''.
+export function extractSampleMessageFromReview(reviewText: string): string {
+  const match = reviewText.match(/💬 Сообщение: "([\s\S]*?)"(?=\n(?:🔗 |\nСообщение оставлено)|$)/);
+  if (!match) return '';
+  return match[1] === REVIEW_NO_TEXT_PLACEHOLDER ? '' : match[1];
+}
+
 @Injectable()
 export class ModerationService {
   private readonly logger = new Logger(ModerationService.name);
@@ -63,6 +85,7 @@ export class ModerationService {
       const chat = message.chat;
       const userId = message.from.id;
       const username = message.from.username || message.from.first_name || 'Unknown';
+      const messageText = message.text || message.caption;
 
       // Пользователь уже ждёт решения владельца: сообщение не трогаем, только копим
       // его id, чтобы удалить всё разом, если владелец решит блокировать.
@@ -88,7 +111,7 @@ export class ModerationService {
 
       if (isUserAllowed === false) {
         // Пользователь уже проверен и не найден в базе
-        await this.requestAdminReview(ctx, { userId, username, messageText: message.text });
+        await this.requestAdminReview(ctx, { userId, username, messageText });
         return;
       }
 
@@ -119,7 +142,7 @@ export class ModerationService {
       } else {
         // Пользователь не найден — сообщение не трогаем, отправляем владельцу на проверку
         await this.cacheUserCheck(userId, false);
-        await this.requestAdminReview(ctx, { userId, username, messageText: message.text });
+        await this.requestAdminReview(ctx, { userId, username, messageText });
       }
 
       // Устанавливаем кулдаун для проверок
@@ -204,7 +227,7 @@ export class ModerationService {
     messageId: number,
   ): Promise<void> {
     try {
-      const truncatedText = messageText?.slice(0, 200) || 'Без текста (медиа или другой тип сообщения)';
+      const truncatedText = messageText?.slice(0, 200) || REVIEW_NO_TEXT_PLACEHOLDER;
       const messageLink = this.buildMessageLink(chat.id, messageId);
       const notificationText =
         `⚠️ Сообщение от незарегистрированного пользователя\n\n` +
@@ -244,6 +267,7 @@ export class ModerationService {
     chatId: number | undefined,
     messageId: number,
     sampleMessage?: string,
+    fallbackUsername?: string,
   ): Promise<boolean> {
     try {
       this.logger.log(`Banning user ${userId} by admin decision across group, channel, and discussion`);
@@ -275,7 +299,7 @@ export class ModerationService {
       }
 
       if (banned) {
-        await this.recordBannedProfile(userId, sampleMessage);
+        await this.recordBannedProfile(userId, sampleMessage, fallbackUsername);
         await this.cleanupBannedUserRecords(userId);
       }
 
@@ -291,15 +315,17 @@ export class ModerationService {
     }
   }
 
-  private async recordBannedProfile(userId: number, sampleMessage?: string): Promise<void> {
+  private async recordBannedProfile(userId: number, sampleMessage?: string, fallbackUsername?: string): Promise<void> {
     try {
       const chat = (await SafeTelegramHelper.safeSend(
         () => this.bot.telegram.getChat(userId),
         `Fetch profile/bio of banned user ${userId}`,
-      )) as any;
+        0,
+      )) as TelegramUserChatInfo | undefined;
       const personalChat = chat?.personal_chat;
+      const username = chat?.username ?? (fallbackUsername && fallbackUsername !== 'Unknown' ? fallbackUsername : '');
       await this.accountClient.recordBannedMember(userId, {
-        username: chat?.username ?? '',
+        username,
         first_name: chat?.first_name ?? '',
         last_name: chat?.last_name ?? '',
         bio: chat?.bio ?? '',

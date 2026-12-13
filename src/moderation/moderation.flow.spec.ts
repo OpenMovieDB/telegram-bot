@@ -356,9 +356,10 @@ describe('Модерация: «заблокировать» удаляет вс
     expect(telegram.banChatMember).toHaveBeenCalledWith(CHANNEL_CHAT, STRANGER, undefined, { revoke_messages: true });
   });
 
-  it('Telegram отказал в бане везде — владелец видит «не удалось», таблицы участников не тронуты', async () => {
+  it('Telegram отказал в бане везде — владелец видит «не удалось», таблицы участников и banned_members не тронуты', async () => {
     const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
-    const { update, telegram } = setup({ banFails: true, groupMembers });
+    const bannedMembers = new Map<number, any>();
+    const { update, telegram } = setup({ banFails: true, groupMembers, bannedMembers });
     await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
 
     const press = adminPress(telegram.sendMessage, 0);
@@ -366,6 +367,77 @@ describe('Модерация: «заблокировать» удаляет вс
 
     expect(press.editMessageText.mock.calls[0][0]).toContain('Не удалось заблокировать');
     expect(groupMembers.has(STRANGER)).toBe(true);
+    expect(bannedMembers.has(STRANGER)).toBe(false);
+    expect(telegram.getChat).not.toHaveBeenCalled();
+  });
+
+  it('сбой getChat не срывает бан: сохраняются sample_message и username, базы чистятся', async () => {
+    const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const bannedMembers = new Map<number, any>();
+    const { update, telegram } = setup({ groupMembers, bannedMembers });
+    telegram.getChat.mockRejectedValue(new Error('chat not found'));
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+
+    const press = adminPress(telegram.sendMessage, 0);
+    await update.onModerationBan(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('заблокирован');
+    expect(groupMembers.has(STRANGER)).toBe(false);
+    expect(bannedMembers.get(STRANGER)).toEqual({
+      username: `u${STRANGER}`,
+      first_name: '',
+      last_name: '',
+      bio: '',
+      personal_channel_id: null,
+      personal_channel_username: '',
+      personal_channel_title: '',
+      sample_message: 'купи крипту',
+      source: 'moderation',
+    });
+  });
+
+  it('сбой recordBannedMember не срывает бан и очистку group_members/channel_members/chat_allowed', async () => {
+    const groupMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const channelMembers = new Map([[STRANGER, { status: 'member' }]]);
+    const chatAllowed = new Set<number>();
+    const { update, telegram, accountClient } = setup({ groupMembers, channelMembers, chatAllowed });
+    accountClient.recordBannedMember.mockRejectedValue(new Error('account down'));
+    await update.onGroupText(groupMessage(CHANNEL_CHAT, 40, STRANGER) as any);
+    chatAllowed.add(STRANGER);
+
+    const press = adminPress(telegram.sendMessage, 0);
+    await update.onModerationBan(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('заблокирован');
+    expect(groupMembers.has(STRANGER)).toBe(false);
+    expect(channelMembers.has(STRANGER)).toBe(false);
+    expect(chatAllowed.has(STRANGER)).toBe(false);
+  });
+
+  it('медиа без текста не пишет UI-заглушку в sample_message; многострочный текст с кавычками сохраняется целиком', async () => {
+    const bannedMembers = new Map<number, any>();
+    const { update, telegram } = setup({ bannedMembers });
+    await update.onGroupMessage(
+      groupMessage(CHANNEL_CHAT, 41, STRANGER, { text: undefined, sticker: { file_id: 'x' } }) as any,
+    );
+    await update.onModerationBan(adminPress(telegram.sendMessage, 0));
+    expect(bannedMembers.get(STRANGER).sample_message).toBe('');
+
+    const multiline = 'Лучший "VPN"\nhttps://t.me/spam_vpn';
+    const second = setup({ bannedMembers });
+    await second.update.onGroupText(groupMessage(CHANNEL_CHAT, 42, STRANGER, { text: multiline }) as any);
+    await second.update.onModerationBan(adminPress(second.telegram.sendMessage, 0));
+    expect(bannedMembers.get(STRANGER).sample_message).toBe(multiline);
+  });
+
+  it('фото с caption передаёт caption на модерацию и сохраняет его в sample_message при бане', async () => {
+    const bannedMembers = new Map<number, any>();
+    const { update, telegram } = setup({ bannedMembers });
+    await update.onGroupMessage(
+      groupMessage(CHANNEL_CHAT, 43, STRANGER, { text: undefined, photo: [{}], caption: 'Скидки на VPN' }) as any,
+    );
+    await update.onModerationBan(adminPress(telegram.sendMessage, 0));
+    expect(bannedMembers.get(STRANGER).sample_message).toBe('Скидки на VPN');
   });
 
   it('разбан снимает бан во всех трёх местах, удаляет из banned_members, ключ API не выдаёт и больше не проверяет', async () => {
@@ -385,14 +457,26 @@ describe('Модерация: «заблокировать» удаляет вс
     expect(telegram.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('Telegram не снял бан ни в одном чате — владелец видит ошибку', async () => {
-    const { update, telegram } = setup();
+  it('Telegram не снял бан ни в одном чате — владелец видит ошибку, запись в banned_members остаётся', async () => {
+    const bannedMembers = new Map([[STRANGER, { bio: 'spam' }]]);
+    const { update, telegram } = setup({ bannedMembers });
     telegram.unbanChatMember.mockRejectedValue(new Error('not enough rights'));
     const press = pressData('unban_555', /^unban_(\d+)$/);
 
     await update.onUnbanUser(press);
 
     expect(press.editMessageText.mock.calls[0][0]).toContain('Ошибка при разбане');
+    expect(bannedMembers.has(STRANGER)).toBe(true);
+  });
+
+  it('сбой removeBannedMember не срывает разбан', async () => {
+    const { update, accountClient } = setup();
+    accountClient.removeBannedMember.mockRejectedValue(new Error('account down'));
+    const press = pressData('unban_555', /^unban_(\d+)$/);
+
+    await update.onUnbanUser(press);
+
+    expect(press.editMessageText.mock.calls[0][0]).toContain('разбанен во всех чатах');
   });
 });
 
