@@ -4,11 +4,17 @@ import { BillingTariff } from 'src/billing/billing.client';
 import { tariffLine, tariffButtons } from 'src/utils/tariff-display.util';
 import { DateTime } from 'luxon';
 
+export const LEGAL_LINKS = {
+  oferta: 'https://poiskkino.dev/legal/oferta',
+  privacy: 'https://poiskkino.dev/legal/privacy',
+} as const;
+
 export const SCENES = {
   [CommandEnum.START]: {
     text: (tariffs: BillingTariff[]) =>
       'Привет! Вижу, ты новенький.\n\nЯ выдаю токен к API poiskkino.dev, показываю статистику запросов и меняю тариф.\n\nНаши условия:\n\n' +
-      tariffs.map(tariffLine).join('\n'),
+      tariffs.map(tariffLine).join('\n') +
+      `\n\nПродолжая, ты принимаешь <a href="${LEGAL_LINKS.oferta}">публичную оферту</a>. Обработка данных — по <a href="${LEGAL_LINKS.privacy}">политике конфиденциальности</a>.`,
     buttons: (tariffs: BillingTariff[]) => [...tariffButtons(tariffs), [BUTTONS[CommandEnum.DOCUMENTATION]]],
   },
   [CommandEnum.HOME]: {
@@ -40,7 +46,7 @@ export const SCENES = {
   },
   [CommandEnum.PAYMENT]: {
     text: `Выберите способ оплаты:`,
-    buttons: [[BUTTONS[CommandEnum.PAY_WITH_TBANK], BUTTONS[CommandEnum.PAY_WITH_CRYPTOMUS]]],
+    buttons: [[BUTTONS[CommandEnum.PAY_WITH_TBANK]]],
   },
   [CommandEnum.ISSUE_TOKEN]: {
     navigateButtons: [BUTTONS[CommandEnum.HOME]],
@@ -48,7 +54,10 @@ export const SCENES = {
       `Твой токен для работы с API: \n\n<code>${token}</code>\n\nДокументация по API: <code>https://poiskkino.dev/documentation</code>\nОна описана в формате OpenAPI и поможет тебе быстро составить запрос к API.\n\nЕсли тебе снова нужна будет документация, в основном меню будет кнопка "🆘 поддержка".`,
   },
   [CommandEnum.QUESTION]: {
-    text: `Если у тебя есть вопрос, то ты можешь, посмотреть в документацию или задать его в нашем чате.`,
+    text:
+      `Если у тебя есть вопрос, посмотри документацию или задай его в нашем чате.\n\n` +
+      `Документы сервиса: <a href="${LEGAL_LINKS.oferta}">публичная оферта</a> · <a href="${LEGAL_LINKS.privacy}">политика конфиденциальности</a>\n` +
+      `Почта поддержки: support@poiskkino.dev`,
     buttons: [BUTTONS[CommandEnum.JOIN_CHAT], BUTTONS[CommandEnum.DOCUMENTATION]],
   },
   [CommandEnum.GET_REQUEST_STATS]: {

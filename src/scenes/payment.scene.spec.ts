@@ -117,6 +117,41 @@ describe('PaymentScene.onText', () => {
     expect(buttons).toContainEqual(['⬅ назад', 'START']);
   });
 
+  it('exposes only T-Bank payment button and hides crypto payment option', async () => {
+    const replyWithHTML = jest.fn().mockResolvedValue({ message_id: 1 });
+    const ctx = makeCtx('', { scene: { state: { tariffsScene: 'START' }, session: {} }, replyWithHTML });
+
+    await scene.onSceneEnter(ctx as any);
+
+    const [, extra] = replyWithHTML.mock.calls[0];
+    const callbacks = extra.reply_markup.inline_keyboard.flat().map((button: any) => button.callback_data);
+    expect(callbacks).toContain(CommandEnum.PAY_WITH_TBANK);
+    expect(callbacks).not.toContain(CommandEnum.PAY_WITH_CRYPTOMUS);
+    expect((scene as any).payWithCriptomus).toBeUndefined();
+  });
+
+  it('includes public oferta acceptance link in the payment checkout message', async () => {
+    const timeoutSpy = jest.spyOn(global, 'setTimeout').mockImplementation(() => 0 as any);
+    try {
+      sessionState.getPaymentFlags.mockResolvedValue({ tariffId: 'B', paymentMonths: 1, attemptId: 'a1' } as any);
+      payments.createPayment.mockResolvedValue({
+        payment_id: 'pay-1',
+        payment_url: 'https://securepay.tinkoff.ru/test',
+        amount: 2500,
+      });
+      const sendMessage = jest.fn().mockResolvedValue({ message_id: 77 });
+      const ctx = makeCtx('', { sendMessage });
+      (scene as any).tariffService = { getOneById: jest.fn().mockResolvedValue({ display_name: 'Базовый' }) };
+
+      await (scene as any).createPaymentAndReply(ctx, PaymentSystemEnum.TBANK, 'user@example.com');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0]).toContain('https://poiskkino.dev/legal/oferta');
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it('pays for the tariff picked after «назад», not the one of the open payment', async () => {
     sessionState.getPaymentFlags.mockResolvedValue({ tariffId: 'B', paymentMonths: 3, attemptId: 'a2' } as any);
     payments.getUserPendingPayment.mockResolvedValue({ tariff_id: 'A', payment_months: 1 });

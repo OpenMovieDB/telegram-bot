@@ -37,11 +37,11 @@ export class StartScene extends TariffPickScene {
     // «⬅ назад» from a step brings the tariffs back into the same message.
     if (ctx.callbackQuery) {
       await SafeTelegramHelper.safeSend(
-        () => ctx.editMessageText(text, { parse_mode: 'HTML', ...keyboard }),
+        () => ctx.editMessageText(text, { parse_mode: 'HTML', disable_web_page_preview: true, ...keyboard }),
         `Start screen to ${ctx.from.id}`,
       );
       return;
     }
-    await ctx.replyWithHTML(text, keyboard);
+    await ctx.replyWithHTML(text, { disable_web_page_preview: true, ...keyboard });
   }
 }

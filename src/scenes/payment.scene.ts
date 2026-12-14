@@ -9,7 +9,7 @@ import { Context } from 'src/interfaces/context.interface';
 import { Markup } from 'telegraf';
 import { safeReply } from 'src/utils/safe-reply.util';
 import { backToTariffs } from '../abstract/tariff-pick.scene';
-import { SCENES } from 'src/constants/scenes.const';
+import { LEGAL_LINKS, SCENES } from 'src/constants/scenes.const';
 import { TariffService } from 'src/tariff/tariff.service';
 import { SessionStateService } from 'src/session/session-state.service';
 
@@ -61,19 +61,6 @@ export class PaymentScene extends AbstractScene {
     this.logger.log(`Leaving payment scene`);
     // Clear payment flags when leaving the scene (now in Redis)
     await this.sessionStateService.clearAllPaymentFlags(ctx.from.id);
-  }
-
-  @Action(CommandEnum.PAY_WITH_CRYPTOMUS)
-  async payWithCriptomus(@Ctx() ctx: Context) {
-    // Debounce check
-    if (this.processingPayments.has(ctx.from.id)) {
-      await ctx.reply('⏳ Платеж уже создается, пожалуйста подождите...');
-      return;
-    }
-
-    await this.sessionStateService.setWaitingForEmail(ctx.from.id, false);
-    await this.sessionStateService.setPaymentInProgress(ctx.from.id, true);
-    await this.createPaymentAndReply(ctx, PaymentSystemEnum.CYPTOMUS);
   }
 
   @Action(CommandEnum.PAY_WITH_TBANK)
@@ -264,7 +251,10 @@ export class PaymentScene extends AbstractScene {
         message += `└ <b>Финальная стоимость: ${payment.amount} ₽</b>\n\n`;
       }
 
-      message += `После того как вы оплатите, я автоматически вам поменяю тариф.\n\n⏱ Ссылка действительна 24 часа.`;
+      message +=
+        `После того как вы оплатите, я автоматически вам поменяю тариф.\n\n` +
+        `⏱ Ссылка действительна 24 часа.\n\n` +
+        `Оплачивая заказ, вы принимаете <a href="${LEGAL_LINKS.oferta}">публичную оферту</a>.`;
 
       // Send payment message asynchronously to avoid blocking payment creation
       let sentMessage;
@@ -272,6 +262,7 @@ export class PaymentScene extends AbstractScene {
         sentMessage = await ctx.sendMessage(message, {
           ...Markup.inlineKeyboard([[Markup.button.url('👉 перейти к оплате', payment.payment_url)]]),
           parse_mode: 'HTML',
+          disable_web_page_preview: true,
         });
         this.logger.debug(`sentMessage ${JSON.stringify(sentMessage)}`);
       } catch (messageError) {

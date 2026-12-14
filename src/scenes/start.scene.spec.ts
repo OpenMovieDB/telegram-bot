@@ -4,6 +4,8 @@ import { AccountClient } from '../account/account.client';
 import { TariffService } from '../tariff/tariff.service';
 import { SessionStateService } from '../session/session-state.service';
 import { BillingTariff } from '../billing/billing.client';
+import { SCENES } from '../constants/scenes.const';
+import { CommandEnum } from '../enum/command.enum';
 
 const mockAccount = {
   id: 'acc-123',
@@ -124,5 +126,17 @@ describe('StartScene', () => {
     await scene.onTariffPick(ctx as any);
 
     expect(enter).toHaveBeenCalledWith('SELECT_MONTHS', { tariffsScene: 'START' });
+  });
+
+  it('includes links to public oferta and privacy policy on /start and in support scene', async () => {
+    const ctx = makeCtx();
+    await scene.onSceneEnter(ctx as any);
+
+    const [text] = (ctx.replyWithHTML as jest.Mock).mock.calls[0];
+    expect(text).toContain('https://poiskkino.dev/legal/oferta');
+    expect(text).toContain('https://poiskkino.dev/legal/privacy');
+
+    expect(SCENES[CommandEnum.QUESTION].text).toContain('https://poiskkino.dev/legal/oferta');
+    expect(SCENES[CommandEnum.QUESTION].text).toContain('https://poiskkino.dev/legal/privacy');
   });
 });
