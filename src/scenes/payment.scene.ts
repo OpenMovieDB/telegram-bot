@@ -340,6 +340,12 @@ export class PaymentScene extends AbstractScene {
         return;
       }
 
+      // Check if crypto is unavailable for newly registered users
+      if (error.message === 'CRYPTO_UNAVAILABLE_FOR_NEW_USERS') {
+        await ctx.reply('Оплата доступна банковской картой или через СБП.');
+        return;
+      }
+
       // Check if it's a downgrade attempt error
       if (error.message && error.message.startsWith('DOWNGRADE_NOT_ALLOWED:')) {
         const errorMessage = error.message.replace('DOWNGRADE_NOT_ALLOWED:', '');
