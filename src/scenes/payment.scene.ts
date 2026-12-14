@@ -9,6 +9,7 @@ import { Context } from 'src/interfaces/context.interface';
 import { Markup } from 'telegraf';
 import { safeReply } from 'src/utils/safe-reply.util';
 import { backToTariffs } from '../abstract/tariff-pick.scene';
+import { BUTTONS } from 'src/constants/buttons.const';
 import { LEGAL_LINKS, SCENES } from 'src/constants/scenes.const';
 import { TariffService } from 'src/tariff/tariff.service';
 import { SessionStateService } from 'src/session/session-state.service';
@@ -43,6 +44,10 @@ export class PaymentScene extends AbstractScene {
     }
 
     const scene = SCENES[CommandEnum.PAYMENT];
+    const allowCrypto = await this.paymentService.canPayWithCrypto(ctx.from.id);
+    const paymentButtons = allowCrypto
+      ? [[BUTTONS[CommandEnum.PAY_WITH_TBANK], BUTTONS[CommandEnum.PAY_WITH_CRYPTOMUS]]]
+      : scene.buttons;
 
     // Reset only payment processing flags, keep tariffId and paymentMonths
     await this.sessionStateService.setPaymentInProgress(ctx.from.id, false);
@@ -51,7 +56,7 @@ export class PaymentScene extends AbstractScene {
     await safeReply(
       ctx,
       scene.text,
-      Markup.inlineKeyboard([...scene.buttons, ...backToTariffs(ctx)]),
+      Markup.inlineKeyboard([...paymentButtons, ...backToTariffs(ctx)]),
       this.sessionStateService,
     );
   }
@@ -61,6 +66,23 @@ export class PaymentScene extends AbstractScene {
     this.logger.log(`Leaving payment scene`);
     // Clear payment flags when leaving the scene (now in Redis)
     await this.sessionStateService.clearAllPaymentFlags(ctx.from.id);
+  }
+
+  @Action(CommandEnum.PAY_WITH_CRYPTOMUS)
+  async payWithCriptomus(@Ctx() ctx: Context) {
+    if (this.processingPayments.has(ctx.from.id)) {
+      await ctx.reply('⏳ Платеж уже создается, пожалуйста подождите...');
+      return;
+    }
+
+    if (!(await this.paymentService.canPayWithCrypto(ctx.from.id))) {
+      await ctx.reply('Оплата доступна банковской картой или через СБП.');
+      return;
+    }
+
+    await this.sessionStateService.setWaitingForEmail(ctx.from.id, false);
+    await this.sessionStateService.setPaymentInProgress(ctx.from.id, true);
+    await this.createPaymentAndReply(ctx, PaymentSystemEnum.CYPTOMUS);
   }
 
   @Action(CommandEnum.PAY_WITH_TBANK)

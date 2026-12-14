@@ -12,6 +12,15 @@ import { toBillingProvider } from './payment-provider.map';
 // payer's (by API token) or the issuing admin's own.
 export type InvoiceTarget = { token: string } | { adminTelegramId: number };
 
+export const LEGACY_CRYPTO_CUTOFF_ISO = '2026-12-14T21:20:00Z';
+const LEGACY_CRYPTO_CUTOFF_MS = Date.parse(LEGACY_CRYPTO_CUTOFF_ISO);
+
+export function isLegacyCryptoEligible(createdAt?: string | null): boolean {
+  if (!createdAt) return false;
+  const ts = Date.parse(createdAt);
+  return Number.isFinite(ts) && ts < LEGACY_CRYPTO_CUTOFF_MS;
+}
+
 // PaymentService is a stateless façade over billing-service: billing owns the
 // payment lifecycle (price, provider, atomic claim, grant via account) and is
 // the only system of record. The bot resolves the payer's account UUID, relays
@@ -28,6 +37,16 @@ export class PaymentService {
     private readonly accountClient: AccountClient,
   ) {}
 
+  async canPayWithCrypto(telegramId: number): Promise<boolean> {
+    try {
+      const account = await this.accountClient.getByTelegramId(telegramId);
+      return isLegacyCryptoEligible(account?.created_at);
+    } catch (error) {
+      this.logger.warn(`canPayWithCrypto(${telegramId}) failed, defaulting to false: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   async createPayment(
     telegramId: number,
     telegramUsername: string | undefined,
@@ -41,6 +60,9 @@ export class PaymentService {
     // Idempotent upsert by Telegram id — the payment flow may be the user's
     // first touch with the bot.
     const account = await this.accountClient.upsertByTelegramId(telegramId, telegramUsername);
+    if (provider === 'heleket' && !isLegacyCryptoEligible(account.created_at)) {
+      throw new Error('CRYPTO_UNAVAILABLE_FOR_NEW_USERS');
+    }
 
     try {
       return await this.billingClient.createPayment(

@@ -25,12 +25,13 @@ function makeCtx(text: string, overrides: Record<string, any> = {}) {
 describe('PaymentScene.onText', () => {
   let scene: PaymentScene;
   let sessionState: jest.Mocked<SessionStateService>;
-  let payments: { getUserPendingPayment: jest.Mock; createPayment: jest.Mock };
+  let payments: { getUserPendingPayment: jest.Mock; createPayment: jest.Mock; canPayWithCrypto: jest.Mock };
 
   beforeEach(async () => {
     payments = {
       getUserPendingPayment: jest.fn().mockResolvedValue(null),
       createPayment: jest.fn().mockResolvedValue({ payment_id: 'p', payment_url: '' }),
+      canPayWithCrypto: jest.fn().mockResolvedValue(false),
     };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -117,7 +118,29 @@ describe('PaymentScene.onText', () => {
     expect(buttons).toContainEqual(['⬅ назад', 'START']);
   });
 
-  it('exposes only T-Bank payment button and hides crypto payment option', async () => {
+  it('hides crypto payment button and blocks handler for new users', async () => {
+    payments.canPayWithCrypto.mockResolvedValue(false);
+    const replyWithHTML = jest.fn().mockResolvedValue({ message_id: 1 });
+    const ctx = makeCtx('', {
+      scene: { state: { tariffsScene: 'START' }, session: {} },
+      replyWithHTML,
+      answerCbQuery: jest.fn().mockResolvedValue(undefined),
+    });
+
+    await scene.onSceneEnter(ctx as any);
+
+    const [, extra] = replyWithHTML.mock.calls[0];
+    const callbacks = extra.reply_markup.inline_keyboard.flat().map((button: any) => button.callback_data);
+    expect(callbacks).toContain(CommandEnum.PAY_WITH_TBANK);
+    expect(callbacks).not.toContain(CommandEnum.PAY_WITH_CRYPTOMUS);
+
+    await (scene as any).payWithCriptomus(ctx as any);
+    expect(payments.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('shows crypto payment button alongside T-Bank and allows paying for existing users', async () => {
+    payments.canPayWithCrypto.mockResolvedValue(true);
+    sessionState.getPaymentFlags.mockResolvedValue({ tariffId: 'B', paymentMonths: 1, attemptId: 'a1' } as any);
     const replyWithHTML = jest.fn().mockResolvedValue({ message_id: 1 });
     const ctx = makeCtx('', { scene: { state: { tariffsScene: 'START' }, session: {} }, replyWithHTML });
 
@@ -126,8 +149,18 @@ describe('PaymentScene.onText', () => {
     const [, extra] = replyWithHTML.mock.calls[0];
     const callbacks = extra.reply_markup.inline_keyboard.flat().map((button: any) => button.callback_data);
     expect(callbacks).toContain(CommandEnum.PAY_WITH_TBANK);
-    expect(callbacks).not.toContain(CommandEnum.PAY_WITH_CRYPTOMUS);
-    expect((scene as any).payWithCriptomus).toBeUndefined();
+    expect(callbacks).toContain(CommandEnum.PAY_WITH_CRYPTOMUS);
+
+    await (scene as any).payWithCriptomus(ctx as any);
+    expect(payments.createPayment).toHaveBeenCalledWith(
+      42,
+      'tguser',
+      'B',
+      PaymentSystemEnum.CYPTOMUS,
+      1,
+      undefined,
+      'a1',
+    );
   });
 
   it('includes public oferta acceptance link in the payment checkout message', async () => {

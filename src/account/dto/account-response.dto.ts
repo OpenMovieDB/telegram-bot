@@ -87,6 +87,7 @@ export interface AccountResponseDto {
   tariff: AccountTariffDto;
   subscription_end?: string | null;
   key_state?: KeyState;
+  created_at?: string;
 }
 
 export interface AccountListDto {

@@ -1,4 +1,5 @@
 import { PaymentService } from './payment.service';
+import { PaymentSystemEnum } from './enum/payment-system.enum';
 
 // createInvoice records the invoice on the payer (by API token) or, without a
 // token, on the admin who issues it — billing requires an account on every
@@ -41,5 +42,40 @@ describe('PaymentService.createInvoice', () => {
 
     await expect(service.createInvoice({ token: 'BAD' }, 1000, 'x', 'a@b.c')).rejects.toThrow('USER_NOT_FOUND');
     expect(billingClient.createAdminInvoice).not.toHaveBeenCalled();
+  });
+});
+
+describe('PaymentService legacy vs new user crypto access', () => {
+  let billingClient: { createPayment: jest.Mock };
+  let accountClient: { getByTelegramId: jest.Mock; upsertByTelegramId: jest.Mock };
+  let service: PaymentService;
+
+  beforeEach(() => {
+    billingClient = { createPayment: jest.fn().mockResolvedValue({ payment_id: 'p-1', payment_url: 'https://h/1' }) };
+    accountClient = {
+      getByTelegramId: jest.fn(),
+      upsertByTelegramId: jest.fn(),
+    };
+    service = new PaymentService({} as never, billingClient as never, accountClient as never);
+  });
+
+  it('allows crypto for existing users created before cutoff and blocks it for new users', async () => {
+    accountClient.getByTelegramId.mockResolvedValueOnce({ id: 'old', created_at: '2026-10-01T00:00:00Z' });
+    expect(await (service as any).canPayWithCrypto(101)).toBe(true);
+
+    accountClient.getByTelegramId.mockResolvedValueOnce({ id: 'new', created_at: '2026-12-15T10:00:00Z' });
+    expect(await (service as any).canPayWithCrypto(102)).toBe(false);
+
+    accountClient.getByTelegramId.mockResolvedValueOnce(null);
+    expect(await (service as any).canPayWithCrypto(103)).toBe(false);
+
+    accountClient.upsertByTelegramId.mockResolvedValueOnce({ id: 'old', created_at: '2026-09-01T00:00:00Z' });
+    await service.createPayment(101, 'olduser', 't-basic', PaymentSystemEnum.CYPTOMUS, 1, undefined, 'k1');
+    expect(billingClient.createPayment).toHaveBeenCalledTimes(1);
+
+    accountClient.upsertByTelegramId.mockResolvedValueOnce({ id: 'new', created_at: '2026-12-15T10:00:00Z' });
+    await expect(
+      service.createPayment(102, 'newuser', 't-basic', PaymentSystemEnum.CYPTOMUS, 1, undefined, 'k2'),
+    ).rejects.toThrow('CRYPTO_UNAVAILABLE_FOR_NEW_USERS');
   });
 });

@@ -558,6 +558,7 @@ export class AccountClient {
       tariff: this.toTariff(acct),
       subscription_end: acct.subscription?.ends_at ?? null,
       key_state: acct.key_state,
+      created_at: user.created_at,
     };
   }
 
@@ -574,6 +575,7 @@ export class AccountClient {
       telegram_username: user.telegram_username ?? null,
       tariff: { id: '', name: '', requests_limit: 0 },
       subscription_end: null,
+      created_at: user.created_at,
     };
   }
 
@@ -592,6 +594,7 @@ export class AccountClient {
       tariff: this.toTariff(acct),
       subscription_end: acct.subscription?.ends_at ?? null,
       key_state: acct.key_state,
+      created_at: acct.created_at,
     };
   }
 
